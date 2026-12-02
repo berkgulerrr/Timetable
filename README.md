@@ -1,139 +1,140 @@
-# timetable (Rust port of the Kod Kampi Java project)
+# Timetable
 
-```
-cargo run      # the menu, same as Main.java
-cargo test     # all tests, replaces TestMain.java
-cargo test -- --nocapture   # also show printed output
-cargo clippy   # linter, worth running often while learning
-```
+A university course timetable planner written in Rust. It is a desktop app
+(`timetable-gui.exe`) and also a console app (`timetable.exe`), and both
+apply the same rules. It plans departments, teachers, courses and classrooms
+into a weekly timetable without conflicts. It can also build the timetable
+by itself.
 
-## Where each Java file went
+## Features
 
-| Java | Rust |
+- **Weekly timetable** with filters by department, teacher, classroom and day,
+  as a week grid or a list, and a live conflict report.
+- **Conflict checks** on every lesson: a teacher or classroom can't be in two
+  places at once, and a student group (department and year) can't have two
+  lessons at the same time. Teachers have a weekly hour limit. A classroom must
+  have the right type, enough seats, a projector if needed and the required
+  equipment.
+- **Teacher availability:** each teacher has hours when they are unavailable
+  (no lesson can go there) and hours they prefer.
+- **Automatic timetable:** a backtracking scheduler places every missing hour.
+  It tries the hardest lessons first and prefers each teacher's preferred
+  hours and lessons spread over the week. If it can't place everything, it
+  changes nothing.
+- **Users and roles:** an *administrator* can do everything. An *editor*
+  manages records and requests timetable changes, which wait for an
+  administrator's approval. A *viewer* can only look. Every change is
+  recorded in a change history with the user and time.
+- **Passwords:** stored only as salted Argon2id hashes.
+- **Saving:** to a SQLite database or a folder of CSV files. The desktop app
+  saves every change automatically.
+- **Export:** an Excel-friendly CSV, and a printable HTML week view that you
+  can print or save as PDF from a browser.
+- **Two languages:** the desktop app is in Turkish or English and remembers
+  your choice.
+
+## Getting started
+
+Download `timetable-gui.exe` from the Releases page and run it. Nothing needs
+to be installed. Windows may show "Windows protected your PC" because the exe
+isn't signed; click **More info → Run anyway**.
+
+On the first start the app opens with sample data. Log in as `admin` and
+choose a password. The sample users `editor` and `viewer` also choose their
+passwords at their first login. Until they do, anyone who knows those
+usernames can set their passwords, so set them (or delete those users)
+before you share the data. The Users page shows who has no password yet.
+
+## The desktop app
+
+The menu on the left has these pages:
+
+| Page | What it does |
 |---|---|
-| `model/*.java` | `src/model/*.rs` |
-| `java.time.DayOfWeek`, `LocalTime` | `src/model/time.rs` (`Weekday`, `Time`), hand-written, no dependencies |
-| `repository/DataStore.java` | `src/repository.rs` |
-| `service/*Service.java`, `*Rules.java` | `src/service/*.rs` |
-| `util/InputHelper.java` | `src/util.rs` |
-| `app/Main.java` | `src/app/menu.rs` (+ `src/main.rs` starts it) |
-| `app/SampleData.java` | `src/app/sample_data.rs` |
-| `test/*Test.java` | `tests/*.rs` |
+| Timetable | Week grid or list, filters, add or delete lessons, conflict report |
+| Records | Departments, teachers, courses and classrooms (with equipment) |
+| Availability | Each teacher's unavailable and preferred hours |
+| Automatic timetable | Pick a teacher per course (or assign them in one click) and build the timetable |
+| Pending approvals | Editors' timetable changes waiting for an administrator |
+| Change history | Who changed what, and when |
+| Users | Add and delete users, reset passwords |
+| Save / Load / Export | SQLite database, CSV folder, Excel CSV and printable HTML/PDF |
 
-## The patterns that changed
+**Saving.** Every change (a lesson, a record, a password) is saved at once to
+the current data file. That file is opened again at the next start. The first
+time, the file is `%APPDATA%\timetable\timetable.db`. After you save to
+another file or load one, automatic saving continues in that file. If the
+file can't be opened at start, the app uses the sample data and saves nothing
+until you choose a file, so it never overwrites a damaged file.
 
-| Java | Rust |
-|---|---|
-| `return null;` / `return "message";` from a check | `Ok(())` / `Err(message)` |
-| `if (p != null) return p;` after each check | `check(...)?;` |
-| `find...` returns `null` when missing | returns `Option<&T>` (`None`) |
-| constructor throws `IllegalArgumentException` | `new` returns `Result<Self, String>` |
-| `try { new X(...) } catch ...` in the menu | `X::new(...).and_then(\|x\| store.add_x(x))` |
-| `Collections.unmodifiableList(list)` | return `&[T]` (read-only slice) |
-| `toString()` | `impl Display` |
-| `static` store in `Main` | `run()` owns it and passes `&mut store` |
-| filter value `0` / `null` = "don't filter" | `Option<u32>` / `Option<Weekday>` = `None` |
-| `getId()` | `id()` (Rust naming) |
+**Language.** Use the Türkçe / English buttons on the login screen or at the
+bottom of the menu. The choice also applies to exported files and is stored
+in `%APPDATA%\timetable\settings.txt`.
 
-Tests that only checked `null` or negative numbers were dropped: `u32` and
-non-`Option` types make those inputs impossible to write.
-
-## After v1.0: the "1 Eylul sonrasinda gelistirilebilecekler" list (plan 10.1)
-
-Everything below uses only the standard library, except the SQLite database
-(the `rusqlite` crate, a Cargo feature that is on by default) and password
-hashing (`argon2`, plus `rpassword` to type a password without showing it):
-
-```
-cargo run                          # with SQLite
-cargo run --no-default-features    # only the password crates, CSV saving only
-```
-
-`rusqlite` is built with `bundled`, so it compiles SQLite itself from C: no
-SQLite install is needed, only a C compiler (the MSVC Build Tools on Windows).
-
-| Plan item | Where | Menu |
-|---|---|---|
-| Save records to JSON/CSV and load them again | `src/storage.rs` (+ `src/csv.rs`): one CSV per record type in a folder, loaded back through the same validation as the menu; errors name the file and line | 13 |
-| SQLite database | `src/storage/sqlite.rs`: the same nine tables in one `.db` file, with primary keys, unique codes, foreign keys, CHECKs and real INTEGER columns; a save replaces the file's content in one transaction; loading opens it read-only and validates every row like the CSV loader. The program still works in memory and uses the database for saving and loading | 13 |
-| Teacher availability: unavailable and preferred hours | `model/availability.rs`, `service/availability_rules.rs`; unavailable hours block `add_entry`, preferred hours guide the scheduler | 9 |
-| More detailed classroom features | `model/equipment.rs` (smartboard, sound system, video conference, wheelchair access); `Classroom::with_equipment`, `Course::with_required_equipment`, checked in `classroom_rules::check_equipment` | 3, 4 |
-| Automatic timetable (backtracking) | `service/auto_scheduler.rs`: hardest lessons first, preferred hours and spread-out days first, undo on dead ends; runs on a copy so a failure changes nothing | 10 |
-| Role-based login, change history, approval | `model/user.rs` (admin / editor / viewer), `model/change.rs`, `service/workflow.rs`: editors' timetable changes wait in a queue for an admin; every change is logged with user and time | login, 11, 12, 15, 16 |
-| PDF/Excel timetable output | `src/export.rs`: `;`-separated CSV with BOM for Excel, and a printable HTML weekly grid (print it or "Save as PDF" in a browser) | 14 |
-
-Sample users: `admin`, `editor`, `viewer`, none of them with a password yet.
+**Sharing data between computers.** Each computer keeps its own data file. To
+work on the same data, use Save → SQLite, send the `.db` file, and use Load on
+the other computer. After loading, you log in with the users and passwords
+from that file.
 
 ## Passwords
 
-Every user logs in with a username and a password (console and window).
+- Only an Argon2id hash with a random salt is stored, never the password.
+  Passwords must be at least 8 characters.
+- A user without a password chooses one at the first login.
+- An administrator adds users with a password and can reset anyone's
+  password. Every user can change their own: "Change password" in the app,
+  or menu 15 in the console.
+- A failed login only says "wrong username or password", also for an unknown
+  username, so it doesn't reveal which usernames exist.
+- Loading other data logs you out. You then log in with a user from the
+  loaded data, so loading can't be used to get around its passwords.
 
-- Only an Argon2id hash with a random salt is stored (`model/password.rs`),
-  never the password. Passwords must be at least 8 characters.
-- A user without a password (the sample users, a new installation, data
-  saved before passwords existed) chooses one at the first login. Until then
-  anyone who knows that username can claim it, so set passwords before
-  sharing the data: an admin sees who has none on the users page.
-- An admin adds users with a password and can reset anyone's password; each
-  user can change their own (window: "Şifre değiştir", console: menu 15).
-- A failed login says only "wrong username or password", for an unknown name
-  too, so it does not reveal which usernames exist.
-- Loading other data logs you out: you log in again with a user of the
-  loaded data, so loading can't be used to skip its passwords.
-- Saved data keeps the hashes (`users.password_hash`). A CSV folder or SQLite
-  file saved by the version before still loads (its users have no password
-  yet); saving to such a SQLite file upgrades it (schema 1 -> 2).
+## The console app
 
-Both savers share the table definitions in `storage::TABLES`, so a record
-type is turned into a row (and back) in exactly one place.
+`timetable.exe` has the same features as a numbered text menu. It starts with
+the sample data. Use menu 13 to save to or load from SQLite or a CSV folder,
+and menu 14 to export.
 
-Not done: PostgreSQL (SQLite covers the plan's "SQLite veya PostgreSQL").
+## Building from source
 
-## The window: timetable-gui.exe
-
-Besides the console menu there is a windowed program (`src/gui/`, built with
-`eframe`/`egui`; the Windows file dialogs come from `rfd`). It uses the same
-`DataStore` and services, so every rule the menu checks is checked here too.
+You need Rust (stable, edition 2024). On Windows you also need the MSVC
+Build Tools, because SQLite is compiled from C as part of the build.
 
 ```
-cargo run --bin timetable-gui      # open the window
+cargo run --bin timetable-gui     # the desktop app
+cargo run                         # the console app
+cargo test                        # all tests
+cargo build --release             # optimised exe files in target\release
 ```
 
-Pages (left menu): weekly timetable with filters, an add form, delete buttons
-and the conflict report · records (departments, teachers, courses,
-classrooms) · availability hours · automatic timetable (one button assigns a
-teacher from each course's department) · pending approvals · change history ·
-users · save / load (SQLite or CSV folder) and export (Excel CSV, printable
-HTML / PDF). An editor's timetable changes go to the approval queue, a viewer
-can only look.
+`.cargo\config.toml` links the C runtime statically, so the release exe files
+run on any 64-bit Windows 10/11 PC with nothing else installed.
 
-Language: Türkçe or English, switched with the buttons on the login screen
-and at the bottom of the menu, and remembered for the next start (in
-`%APPDATA%\timetable\settings.txt`). Every text of the window and the
-exported CSV / HTML follows it. Messages that come from the shared rules
-(e.g. "Teacher ... is already busy") stay in English, as in the console.
+Cargo features: `sqlite` and `gui` are on by default.
+`cargo build --no-default-features` builds only the console app, with CSV
+saving only.
 
-The window saves by itself: every change (a lesson, a record, a password) is
-written at once to its data file, and that file is opened again at the next
-start. The first time, that file is `%APPDATA%\timetable\timetable.db` with
-the sample data in it. After "Save" to another file or "Load", automatic
-saving continues in that file. If the remembered file can't be opened, the
-window starts with the sample data and saves nothing until you choose a file,
-so the broken one is not overwritten.
+| Crate | Used for |
+|---|---|
+| `eframe` / `egui` | the desktop window |
+| `rfd` | the native open and save dialogs |
+| `rusqlite` (`bundled`) | the SQLite database |
+| `argon2` | password hashing |
+| `rpassword` | typing a password in the console without showing it |
 
-## Building the .exe files
+## Project layout
 
-```
-cargo build --release
-```
+| Path | Contents |
+|---|---|
+| `src/model/` | the records (department, teacher, course, classroom, lesson, user, ...) and their validation |
+| `src/repository.rs` | `DataStore`, which holds every record in memory |
+| `src/service/` | the rules: conflicts, availability, automatic timetable, approval workflow, login |
+| `src/storage.rs`, `src/storage/sqlite.rs` | saving and loading as CSV files or SQLite; both use one set of table definitions |
+| `src/export.rs` | Excel CSV and printable HTML |
+| `src/gui/` | the desktop app |
+| `src/app/` | the console app and the sample data |
+| `tests/` | integration tests |
 
-This gives `target\release\timetable.exe` (console) and
-`target\release\timetable-gui.exe` (window, no console). Copies are in `dist\`.
-`.cargo\config.toml` links the C runtime statically, so both run on any
-64-bit Windows 10/11 PC without installing anything; just copy the exe.
-Save files (`ders_programi.db`, the `data` folder) go next to where the
-program is started unless you pick another place.
-
-Features: `default = ["sqlite", "gui"]`. `cargo build --no-default-features`
-builds only the console program (its only dependencies are the two
-password crates).
+Every check returns `Result<(), String>` and every lookup returns an
+`Option`. The console and the desktop app only display things and call the
+services, so the rules are written once.
