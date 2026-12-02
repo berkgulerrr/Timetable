@@ -1,0 +1,49 @@
+[package]
+name = "timetable"
+version = "0.1.0"
+edition = "2024"
+# `cargo run` starts the console menu; `cargo run --bin timetable-gui` the window
+default-run = "timetable"
+
+[dependencies]
+# Passwords are stored as Argon2id hashes (with a random salt), never as text
+argon2 = "0.6.0"
+# Reads a password in the console without showing it
+rpassword = "7.5.5"
+# Only for the graphical interface: the window (eframe/egui) and the
+# native open/save dialogs (rfd).
+eframe = { version = "0.38.0", optional = true }
+rfd = { version = "0.18.0", optional = true }
+# Only for saving to a SQLite database (plan section 10.1). "bundled" compiles
+# SQLite itself from C, so nothing has to be installed besides a C compiler
+# (the MSVC Build Tools on Windows).
+rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+
+[features]
+default = ["sqlite", "gui"]
+# `cargo build --no-default-features` builds only the console program, with
+# just the two password crates; saving then works with CSV files only.
+sqlite = ["dep:rusqlite"]
+gui = ["dep:eframe", "dep:rfd"]
+
+[[bin]]
+name = "timetable"
+path = "src/main.rs"
+
+[[bin]]
+name = "timetable-gui"
+path = "src/bin/timetable-gui.rs"
+required-features = ["gui"]
+
+# Smaller, faster exe files for the dist folder
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Argon2 is deliberately slow; unoptimised it takes seconds per login in
+# debug builds, so it is optimised even there
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

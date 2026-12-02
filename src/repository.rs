@@ -1,0 +1,413 @@
+// Ported from DataStore.java (owner: Furkan)
+// Holds every record of the program while it is running.
+//
+// Java returned Collections.unmodifiableList(...) to stop callers changing the
+// lists. In Rust the getters return `&[T]`, a read-only borrowed view (a "slice").
+// The compiler itself refuses any attempt to change it, so no wrapper is needed.
+
+use crate::model::{
+    Availability, AvailabilityKind, ChangeRecord, ChangeRequest, Classroom, Course, Department, PendingChange, Role,
+    ScheduleEntry, Teacher, User, now_unix,
+};
+use crate::service::{classroom_service, course_service, department_service, teacher_service};
+
+// `Default` gives every field its empty value (an empty Vec), so `new` is one line.
+// `Clone` (new after v1.0) lets the automatic scheduler and the approval
+// workflow try changes on a copy and keep the copy only if everything worked.
+#[derive(Debug, Default, Clone)]
+pub struct DataStore {
+    departments: Vec<Department>,
+    teachers: Vec<Teacher>,
+    courses: Vec<Course>,
+    classrooms: Vec<Classroom>,
+    schedule: Vec<ScheduleEntry>,
+    // ---- new after v1.0 (plan section 10.1)
+    availability: Vec<Availability>,
+    users: Vec<User>,
+    history: Vec<ChangeRecord>,
+    pending: Vec<PendingChange>,
+}
+
+/// Java used the strings "teacher", "course", "classroom" for this.
+/// An enum means a typo is a compile error instead of a silent -1.
+#[derive(Clone, Copy)]
+enum UsedBy {
+    Teacher,
+    Course,
+    Classroom,
+}
+
+impl DataStore {
+    pub fn new() -> DataStore {
+        DataStore::default()
+    }
+
+    // Read-only views, safe to hand to the menu for printing
+    pub fn departments(&self) -> &[Department] {
+        &self.departments
+    }
+
+    pub fn teachers(&self) -> &[Teacher] {
+        &self.teachers
+    }
+
+    pub fn courses(&self) -> &[Course] {
+        &self.courses
+    }
+
+    pub fn classrooms(&self) -> &[Classroom] {
+        &self.classrooms
+    }
+
+    pub fn schedule(&self) -> &[ScheduleEntry] {
+        &self.schedule
+    }
+
+    pub fn availability(&self) -> &[Availability] {
+        &self.availability
+    }
+
+    pub fn users(&self) -> &[User] {
+        &self.users
+    }
+
+    pub fn history(&self) -> &[ChangeRecord] {
+        &self.history
+    }
+
+    pub fn pending(&self) -> &[PendingChange] {
+        &self.pending
+    }
+
+    // ------------------------------------------------------------ departments
+
+    // `department` is moved in: after this call the caller no longer owns it,
+    // the store does. That is ownership doing what Java's GC did for you.
+    pub fn add_department(&mut self, department: Department) -> Result<(), String> {
+        department_service::add_department(&mut self.departments, department)
+    }
+
+    /// A department can't be deleted while a teacher or a course still uses it
+    pub fn remove_department(&mut self, id: u32) -> Result<(), String> {
+        if self.teachers.iter().any(|t| t.department_id() == id) {
+            return Err(format!(
+                "Department [{id}] still has teachers, remove them first."
+            ));
+        }
+        if self.courses.iter().any(|c| c.department_id() == id) {
+            return Err(format!(
+                "Department [{id}] still has courses, remove them first."
+            ));
+        }
+        department_service::remove_department(&mut self.departments, id)
+    }
+
+    pub fn find_department(&self, id: u32) -> Option<&Department> {
+        department_service::find_department(&self.departments, id)
+    }
+
+    // --------------------------------------------------------------- teachers
+
+    pub fn add_teacher(&mut self, teacher: Teacher) -> Result<(), String> {
+        // Borrowing one field mutably and another immutably at the same time is
+        // fine: the compiler can see they are different fields.
+        teacher_service::add_teacher(&mut self.teachers, &self.departments, teacher)
+    }
+
+    /// A teacher can't be deleted while they still have lessons on the timetable.
+    /// Their availability blocks belong to them, so those go too.
+    pub fn remove_teacher(&mut self, id: u32) -> Result<(), String> {
+        let lessons = self.count_schedule(UsedBy::Teacher, id);
+        if lessons > 0 {
+            return Err(format!(
+                "Teacher [{id}] still has {lessons} scheduled lesson(s), remove them from the timetable first."
+            ));
+        }
+        teacher_service::remove_teacher(&mut self.teachers, id)?;
+        self.availability.retain(|a| a.teacher_id() != id);
+        Ok(())
+    }
+
+    pub fn find_teacher(&self, id: u32) -> Option<&Teacher> {
+        teacher_service::find_teacher(&self.teachers, id)
+    }
+
+    // ---------------------------------------------------------------- courses
+
+    pub fn add_course(&mut self, course: Course) -> Result<(), String> {
+        course_service::add_course(&mut self.courses, &self.departments, course)
+    }
+
+    /// A course can't be deleted while it still has lessons on the timetable
+    pub fn remove_course(&mut self, id: u32) -> Result<(), String> {
+        let lessons = self.count_schedule(UsedBy::Course, id);
+        if lessons > 0 {
+            return Err(format!(
+                "Course [{id}] still has {lessons} scheduled lesson(s), remove them from the timetable first."
+            ));
+        }
+        course_service::remove_course(&mut self.courses, id)
+    }
+
+    pub fn find_course(&self, id: u32) -> Option<&Course> {
+        course_service::find_course(&self.courses, id)
+    }
+
+    // ------------------------------------------------------------- classrooms
+
+    pub fn add_classroom(&mut self, classroom: Classroom) -> Result<(), String> {
+        classroom_service::add_classroom(&mut self.classrooms, classroom)
+    }
+
+    /// A classroom can't be deleted while it still has lessons on the timetable
+    pub fn remove_classroom(&mut self, id: u32) -> Result<(), String> {
+        let lessons = self.count_schedule(UsedBy::Classroom, id);
+        if lessons > 0 {
+            return Err(format!(
+                "Classroom [{id}] still has {lessons} scheduled lesson(s), remove them from the timetable first."
+            ));
+        }
+        classroom_service::remove_classroom(&mut self.classrooms, id)
+    }
+
+    pub fn find_classroom(&self, id: u32) -> Option<&Classroom> {
+        classroom_service::find_classroom(&self.classrooms, id)
+    }
+
+    /// Counts how many timetable lessons use the given teacher, course or classroom
+    fn count_schedule(&self, what: UsedBy, id: u32) -> usize {
+        self.schedule
+            .iter()
+            .filter(|e| {
+                let value = match what {
+                    UsedBy::Teacher => e.teacher_id(),
+                    UsedBy::Course => e.course_id(),
+                    UsedBy::Classroom => e.classroom_id(),
+                };
+                value == id
+            })
+            .count()
+    }
+
+    // -------------------------------------------------------------- timetable
+
+    /// schedule_service runs the checks before calling this.
+    /// Loading a saved file uses it too, after checking the id is free.
+    pub fn add_schedule_entry(&mut self, entry: ScheduleEntry) {
+        self.schedule.push(entry);
+    }
+
+    /// Removes one lesson from the timetable, false when the id is unknown
+    pub fn remove_schedule_entry(&mut self, entry_id: u32) -> bool {
+        match self.schedule.iter().position(|e| e.id() == entry_id) {
+            Some(index) => {
+                self.schedule.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn find_schedule_entry(&self, entry_id: u32) -> Option<&ScheduleEntry> {
+        self.schedule.iter().find(|e| e.id() == entry_id)
+    }
+
+    // ----------------------------------------------------------- availability
+
+    /// Adds an unavailable or preferred block for a teacher.
+    /// Refused when the teacher is unknown, when it overlaps another block of
+    /// the same teacher, or when it would make an existing lesson illegal.
+    pub fn add_availability(&mut self, block: Availability) -> Result<(), String> {
+        let teacher_id = block.teacher_id();
+        let (day, start, end) = (block.day(), block.start_time(), block.end_time());
+
+        if self.find_availability(block.id()).is_some() {
+            return Err(format!(
+                "An availability block with the id [{}] already exists.",
+                block.id()
+            ));
+        }
+        if self.find_teacher(teacher_id).is_none() {
+            return Err(format!("Teacher with the id [{teacher_id}] was not found."));
+        }
+        if let Some(other) = self
+            .availability
+            .iter()
+            .find(|a| a.teacher_id() == teacher_id && a.overlaps(day, start, end))
+        {
+            return Err(format!(
+                "Availability block overlaps block [{}] ({} {}-{}) of the same teacher.",
+                other.id(),
+                other.day(),
+                other.start_time(),
+                other.end_time()
+            ));
+        }
+        if block.kind() == AvailabilityKind::Unavailable
+            && let Some(lesson) = self
+                .schedule
+                .iter()
+                .find(|e| e.teacher_id() == teacher_id && e.clashes_with(day, start, end))
+        {
+            return Err(format!(
+                "Teacher [{teacher_id}] already teaches then (schedule entry [{}]), remove that lesson first.",
+                lesson.id()
+            ));
+        }
+        self.availability.push(block);
+        Ok(())
+    }
+
+    pub fn remove_availability(&mut self, id: u32) -> Result<(), String> {
+        let index = self
+            .availability
+            .iter()
+            .position(|a| a.id() == id)
+            .ok_or_else(|| format!("Availability block with the id [{id}] was not found."))?;
+        self.availability.remove(index);
+        Ok(())
+    }
+
+    pub fn find_availability(&self, id: u32) -> Option<&Availability> {
+        self.availability.iter().find(|a| a.id() == id)
+    }
+
+    pub fn availability_of(&self, teacher_id: u32) -> Vec<&Availability> {
+        self.availability
+            .iter()
+            .filter(|a| a.teacher_id() == teacher_id)
+            .collect()
+    }
+
+    // ------------------------------------------------------------------ users
+
+    pub fn add_user(&mut self, user: User) -> Result<(), String> {
+        if self.find_user(user.username()).is_some() {
+            return Err(format!(
+                "A user named [{}] already exists.",
+                user.username()
+            ));
+        }
+        self.users.push(user);
+        Ok(())
+    }
+
+    /// The last admin can't be removed, otherwise nobody could approve anything
+    pub fn remove_user(&mut self, username: &str) -> Result<(), String> {
+        let wanted = username.trim().to_lowercase();
+        let index = self
+            .users
+            .iter()
+            .position(|u| u.username() == wanted)
+            .ok_or_else(|| format!("User [{wanted}] was not found."))?;
+        let admins = self.users.iter().filter(|u| u.role() == Role::Admin).count();
+        if self.users[index].role() == Role::Admin && admins == 1 {
+            return Err("The last admin can't be removed.".to_string());
+        }
+        self.users.remove(index);
+        Ok(())
+    }
+
+    /// Case does not matter: "Admin" finds "admin"
+    pub fn find_user(&self, username: &str) -> Option<&User> {
+        let wanted = username.trim().to_lowercase();
+        self.users.iter().find(|u| u.username() == wanted)
+    }
+
+    /// Gives the user a new password. Who may do this is decided in
+    /// service/auth.rs; this only stores it.
+    pub fn set_password(&mut self, username: &str, password: &str) -> Result<(), String> {
+        let wanted = username.trim().to_lowercase();
+        self.users
+            .iter_mut()
+            .find(|u| u.username() == wanted)
+            .ok_or_else(|| format!("User [{wanted}] was not found."))?
+            .set_password(password)
+    }
+
+    // ---------------------------------------------------------------- history
+
+    /// Appends one line to the change history, stamped with the current time
+    pub fn log(&mut self, username: &str, action: &str) {
+        self.log_at(now_unix(), username, action);
+    }
+
+    /// Same as `log` with a given time. Used when loading a saved history.
+    pub fn log_at(&mut self, timestamp: u64, username: &str, action: &str) {
+        let seq = self.history.last().map_or(1, |r| r.seq() + 1);
+        self.history
+            .push(ChangeRecord::new(seq, timestamp, username, action));
+    }
+
+    // ---------------------------------------------------------------- pending
+
+    /// Queues a change for approval and returns its id
+    pub fn add_pending(&mut self, requested_by: &str, request: ChangeRequest) -> Result<u32, String> {
+        let id = smallest_free_id(|id| self.find_pending(id).is_some());
+        self.insert_pending(PendingChange::new(id, requested_by, request)?)?;
+        Ok(id)
+    }
+
+    /// Puts an already built PendingChange back, keeping its id (used by loading)
+    pub fn insert_pending(&mut self, change: PendingChange) -> Result<(), String> {
+        if self.find_pending(change.id()).is_some() {
+            return Err(format!(
+                "A pending change with the id [{}] already exists.",
+                change.id()
+            ));
+        }
+        self.pending.push(change);
+        Ok(())
+    }
+
+    /// Takes a pending change out of the queue and gives it back
+    pub fn take_pending(&mut self, id: u32) -> Result<PendingChange, String> {
+        let index = self
+            .pending
+            .iter()
+            .position(|p| p.id() == id)
+            .ok_or_else(|| format!("Pending change with the id [{id}] was not found."))?;
+        Ok(self.pending.remove(index))
+    }
+
+    pub fn find_pending(&self, id: u32) -> Option<&PendingChange> {
+        self.pending.iter().find(|p| p.id() == id)
+    }
+
+    // ------------------------------------------------------------- next ids
+    // Java had five copies of the same while loop. Here the loop is written once
+    // and each method passes in "is this id taken?" as a closure (a lambda).
+
+    pub fn next_schedule_entry_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_schedule_entry(id).is_some())
+    }
+
+    pub fn next_department_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_department(id).is_some())
+    }
+
+    pub fn next_teacher_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_teacher(id).is_some())
+    }
+
+    pub fn next_course_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_course(id).is_some())
+    }
+
+    pub fn next_classroom_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_classroom(id).is_some())
+    }
+
+    pub fn next_availability_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_availability(id).is_some())
+    }
+}
+
+/// Finds the smallest id, starting at 1, for which `is_taken` says false
+fn smallest_free_id(is_taken: impl Fn(u32) -> bool) -> u32 {
+    let mut id = 1;
+    while is_taken(id) {
+        id += 1;
+    }
+    id
+}

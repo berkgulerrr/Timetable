@@ -1,0 +1,357 @@
+// New after v1.0: the menus for the features in plan section 10.1.
+// Like menu.rs, nothing here decides a rule; it asks, calls a service, prints.
+
+use std::path::Path;
+
+use super::menu::{allowed, ask_filtered, print_all, print_schedule, report, report_logged};
+use crate::export;
+use crate::model::{Availability, Permission, User};
+use crate::repository::DataStore;
+use crate::service::auth;
+use crate::service::auto_scheduler::{self, Options, Request};
+use crate::service::workflow;
+use crate::storage;
+use crate::util::{
+    read_availability_kind, read_day, read_new_password, read_number, read_number_in,
+    read_optional_number, read_password, read_role, read_text, read_text_or, read_time,
+    read_yes_no,
+};
+
+const DEFAULT_DATA_DIR: &str = "data";
+
+// ------------------------------------------------------------- availability
+
+pub fn availability_menu(store: &mut DataStore, user: &User) {
+    loop {
+        println!();
+        println!("--- OGRETIM ELEMANI UYGUNLUK SAATLERI ---");
+        println!("[1] Ekle   [2] Sil   [3] Listele   [0] Geri");
+        match read_number_in("Choice:", 0u32, 3) {
+            1 if allowed(user, Permission::ManageRecords) => add_availability(store, user),
+            2 if allowed(user, Permission::ManageRecords) => {
+                let id: u32 = read_number("Availability id:");
+                let result = store.remove_availability(id);
+                report_logged(store, user, result, "Availability block removed.", &format!("removed availability [{id}]"));
+            }
+            3 => list_availability(store),
+            1 | 2 => {}
+            _ => break,
+        }
+    }
+}
+
+fn add_availability(store: &mut DataStore, user: &User) {
+    let id = store.next_availability_id();
+    println!("Assigned id: {id}");
+    print_all(store.teachers(), "No teachers found.");
+    let teacher_id = read_number("Teacher id:");
+    let kind = read_availability_kind("Kind:");
+    let day = read_day("Day:");
+    let start = read_time("Start time:");
+    let end = read_time("End time:");
+
+    let result = Availability::new(id, teacher_id, kind, day, start, end)
+        .and_then(|block| store.add_availability(block));
+    report_logged(
+        store,
+        user,
+        result,
+        "Availability block added.",
+        &format!("added availability [{id}]: teacher [{teacher_id}] {} {day} {start}-{end}", kind.label()),
+    );
+}
+
+fn list_availability(store: &DataStore) {
+    match read_optional_number("Teacher id:") {
+        Some(teacher_id) => {
+            let blocks: Vec<_> = store.availability_of(teacher_id);
+            if blocks.is_empty() {
+                println!("No availability blocks for teacher [{teacher_id}].");
+            }
+            for block in blocks {
+                println!("  {block}");
+            }
+        }
+        None => print_all(store.availability(), "No availability blocks found."),
+    }
+}
+
+// ------------------------------------------------------------ auto schedule
+
+pub fn auto_schedule(store: &mut DataStore, user: &User) {
+    if !allowed(user, Permission::AutoSchedule) {
+        return;
+    }
+    println!();
+    println!("--- OTOMATIK PROGRAM OLUSTUR ---");
+
+    let missing: Vec<(u32, String, u32)> = store
+        .courses()
+        .iter()
+        .map(|c| (c.id(), format!("{} {}", c.code(), c.name()), auto_scheduler::remaining_minutes(store, c.id())))
+        .filter(|(_, _, minutes)| *minutes > 0)
+        .collect();
+    if missing.is_empty() {
+        println!("Every course already has all its weekly hours on the timetable.");
+        return;
+    }
+
+    println!("Teachers:");
+    print_all(store.teachers(), "No teachers found.");
+    println!("Give a teacher id for each course to schedule, or leave it empty to skip the course.");
+    let mut requests = Vec::new();
+    for (course_id, name, minutes) in missing {
+        let prompt = format!("[{course_id}] {name} ({}h {}m missing) - teacher id:", minutes / 60, minutes % 60);
+        if let Some(teacher_id) = read_optional_number(&prompt) {
+            requests.push(Request { course_id, teacher_id });
+        }
+    }
+    if requests.is_empty() {
+        println!("Nothing to schedule.");
+        return;
+    }
+
+    let mut options = Options::default();
+    if !read_yes_no("Use the default settings (Monday-Friday, 09:00-17:00, lessons of at most 2 hours)?") {
+        let last_day = read_number_in("Days from Monday up to (1 Monday - 7 Sunday)", 1u32, 7);
+        options.days = crate::model::Weekday::ALL[..last_day as usize].to_vec();
+        options.day_start = read_time("Day starts at:");
+        options.day_end = read_time("Day ends at:");
+        options.max_block_minutes = read_number_in("Longest lesson in hours", 1u32, 4) * 60;
+    }
+
+    println!("Searching...");
+    match auto_scheduler::auto_schedule(store, &requests, &options) {
+        Ok(outcome) => {
+            store.log(
+                user.username(),
+                &format!("auto-scheduled {} lesson(s): entries {:?}", outcome.added.len(), outcome.added),
+            );
+            println!(
+                "Added {} lesson(s) after {} attempt(s):",
+                outcome.added.len(),
+                outcome.attempts
+            );
+            let added: Vec<_> = outcome
+                .added
+                .iter()
+                .filter_map(|id| store.find_schedule_entry(*id))
+                .collect();
+            print_schedule(store, &added);
+        }
+        Err(problem) => println!("Error: {problem} Nothing was changed."),
+    }
+}
+
+// ---------------------------------------------------------------- approvals
+
+pub fn approval_menu(store: &mut DataStore, user: &User) {
+    loop {
+        println!();
+        println!("--- ONAY BEKLEYEN DEGISIKLIKLER ---");
+        print_all(store.pending(), "No changes are waiting.");
+        if store.pending().is_empty() || !user.can(Permission::ApproveChanges) {
+            return;
+        }
+        println!("[1] Onayla   [2] Reddet   [0] Geri");
+        match read_number_in("Choice:", 0u32, 2) {
+            1 => {
+                let id = read_number("Pending change id:");
+                report(workflow::approve(store, user, id), "Approved and applied.");
+            }
+            2 => {
+                let id = read_number("Pending change id:");
+                report(workflow::reject(store, user, id), "Rejected.");
+            }
+            _ => return,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ history
+
+pub fn show_history(store: &DataStore) {
+    println!();
+    println!("--- DEGISIKLIK GECMISI ---");
+    print_all(store.history(), "Nothing has been changed yet.");
+}
+
+// ---------------------------------------------------------------- save/load
+
+/// Where data can be saved: a folder of CSV files, or a SQLite database file
+#[derive(Clone, Copy)]
+enum Target {
+    CsvFolder,
+    #[cfg(feature = "sqlite")]
+    Sqlite,
+}
+
+impl Target {
+    fn ask_path(self) -> String {
+        match self {
+            Target::CsvFolder => read_text_or("Folder", DEFAULT_DATA_DIR),
+            #[cfg(feature = "sqlite")]
+            Target::Sqlite => read_text_or("Database file", DEFAULT_DATABASE),
+        }
+    }
+
+    fn save(self, store: &DataStore, path: &str) -> Result<(), String> {
+        match self {
+            Target::CsvFolder => storage::save(store, Path::new(path)),
+            #[cfg(feature = "sqlite")]
+            Target::Sqlite => storage::sqlite::save(store, Path::new(path)),
+        }
+    }
+
+    fn load(self, path: &str) -> Result<DataStore, String> {
+        match self {
+            Target::CsvFolder => storage::load(Path::new(path)),
+            #[cfg(feature = "sqlite")]
+            Target::Sqlite => storage::sqlite::load(Path::new(path)),
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+const DEFAULT_DATABASE: &str = "ders_programi.db";
+
+/// Returns true when the data was replaced by a load
+pub fn save_load_menu(store: &mut DataStore, user: &User) -> bool {
+    println!();
+    println!("--- KAYDET / YUKLE ---");
+    println!("[1] CSV klasorune kaydet   [2] CSV klasorunden yukle");
+    #[cfg(feature = "sqlite")]
+    println!("[3] SQLite veritabanina kaydet   [4] SQLite veritabanindan yukle");
+    println!("[0] Geri");
+    let last = if cfg!(feature = "sqlite") { 4 } else { 2 };
+
+    let (target, saving) = match read_number_in("Choice:", 0u32, last) {
+        1 => (Target::CsvFolder, true),
+        2 => (Target::CsvFolder, false),
+        #[cfg(feature = "sqlite")]
+        3 => (Target::Sqlite, true),
+        #[cfg(feature = "sqlite")]
+        4 => (Target::Sqlite, false),
+        _ => return false,
+    };
+
+    if saving {
+        if allowed(user, Permission::SaveData) {
+            let path = target.ask_path();
+            // logged first, so the saved history includes the save itself
+            store.log(user.username(), &format!("saved the data to {path}"));
+            report(target.save(store, &path), &format!("Saved to {path}."));
+        }
+        return false;
+    }
+
+    if !allowed(user, Permission::LoadData) {
+        return false;
+    }
+    let path = target.ask_path();
+    if !read_yes_no("Loading replaces everything in memory. Continue?") {
+        return false;
+    }
+    match target.load(&path) {
+        Ok(mut loaded) => {
+            loaded.log(user.username(), &format!("loaded the data from {path}"));
+            *store = loaded;
+            println!(
+                "Loaded {} departments, {} teachers, {} classrooms, {} courses and {} lessons.",
+                store.departments().len(),
+                store.teachers().len(),
+                store.classrooms().len(),
+                store.courses().len(),
+                store.schedule().len()
+            );
+            let conflicts = crate::service::schedule_service::find_conflicts(store).len();
+            if conflicts > 0 {
+                println!("Warning: the loaded timetable has {conflicts} conflict(s), see the conflict report.");
+            }
+            true
+        }
+        Err(problem) => {
+            println!("Error: {problem} Nothing was changed.");
+            false
+        }
+    }
+}
+
+// ------------------------------------------------------------------- export
+
+pub fn export_menu(store: &DataStore) {
+    println!();
+    println!("--- DISA AKTAR ---");
+    println!("[1] Excel (CSV)   [2] Yazdirilabilir sayfa / PDF (HTML)   [0] Geri");
+    let choice = read_number_in("Choice:", 0u32, 2);
+    if choice == 0 {
+        return;
+    }
+    let entries = ask_filtered(store);
+    if entries.is_empty() {
+        println!("No lessons match, nothing to export.");
+        return;
+    }
+    let (path, text) = if choice == 1 {
+        let path = read_text_or("File", "ders_programi.csv");
+        let text = export::schedule_csv(store, &entries);
+        (path, text)
+    } else {
+        let path = read_text_or("File", "ders_programi.html");
+        let title = read_text_or("Title", "Ders Programi");
+        let text = export::schedule_html(store, &entries, &title);
+        (path, text)
+    };
+    report(
+        export::write_file(Path::new(&path), &text),
+        &format!("Wrote {} lesson(s) to {path}.", entries.len()),
+    );
+    if choice == 2 {
+        println!("Open it in a browser and print it (Ctrl+P) or choose \"Save as PDF\".");
+    }
+}
+
+// -------------------------------------------------------------------- users
+
+pub fn user_menu(store: &mut DataStore, user: &User) {
+    loop {
+        println!();
+        println!("--- KULLANICI ISLEMLERI ---");
+        println!("[1] Ekle   [2] Sil   [3] Listele   [4] Sifre sifirla   [5] Sifremi degistir   [0] Geri");
+        match read_number_in("Choice:", 0u32, 5) {
+            1 if allowed(user, Permission::ManageUsers) => {
+                let name = read_text("Username:");
+                let role = read_role("Role:");
+                let password = read_new_password("Password:");
+                let result = User::with_password(&name, role, &password).and_then(|u| store.add_user(u));
+                report_logged(store, user, result, "User added.", &format!("added user {name} as {}", role.label()));
+            }
+            4 if allowed(user, Permission::ManageUsers) => {
+                let name = read_text("Username:");
+                if store.find_user(&name).is_none() {
+                    println!("Error: user [{name}] was not found.");
+                    continue;
+                }
+                let password = read_new_password("New password:");
+                report(auth::reset_password(store, user, &name, &password), "Password changed.");
+            }
+            5 => {
+                let old = read_password("Current password:");
+                let new = read_new_password("New password:");
+                report(auth::change_password(store, user.username(), &old, &new), "Password changed.");
+            }
+            2 if allowed(user, Permission::ManageUsers) => {
+                let name = read_text("Username:");
+                if name.trim().eq_ignore_ascii_case(user.username()) {
+                    println!("Error: you can't remove the user you are logged in as.");
+                    continue;
+                }
+                let result = store.remove_user(&name);
+                report_logged(store, user, result, "User removed.", &format!("removed user {name}"));
+            }
+            3 => print_all(store.users(), "No users found."),
+            1 | 2 | 4 => {}
+            _ => break,
+        }
+    }
+}

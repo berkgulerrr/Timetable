@@ -1,0 +1,10 @@
+/target
+# IDE settings (RustRover / CLion), personal to each machine
+.idea/
+# release copies of the exes (rebuild with cargo build --release)
+/dist/
+# saved data and exports made from the menu
+/data/
+*.db
+ders_programi.csv
+ders_programi.html
