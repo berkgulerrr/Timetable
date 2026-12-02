@@ -113,9 +113,13 @@ and at the bottom of the menu, and remembered for the next start (in
 exported CSV / HTML follows it. Messages that come from the shared rules
 (e.g. "Teacher ... is already busy") stay in English, as in the console.
 
-The window also remembers the database or CSV folder it saved or loaded last
-and opens it again at the next start, so you log in against your own data;
-the first time, or if that file is gone, it starts with the sample data.
+The window saves by itself: every change (a lesson, a record, a password) is
+written at once to its data file, and that file is opened again at the next
+start. The first time, that file is `%APPDATA%\timetable\timetable.db` with
+the sample data in it. After "Save" to another file or "Load", automatic
+saving continues in that file. If the remembered file can't be opened, the
+window starts with the sample data and saves nothing until you choose a file,
+so the broken one is not overwritten.
 
 ## Building the .exe files
 

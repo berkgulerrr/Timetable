@@ -1,6 +1,10 @@
 // Saving, loading and exporting, with the native Windows file dialogs (rfd).
-// The window remembers the data it saved or loaded last and opens it again at
-// the next start, so the passwords in it are the ones asked at login.
+//
+// The window always works on a data file: the one saved or loaded last, or
+// at the very first start a new one in %APPDATA%\timetable with the sample
+// data. Every change (a lesson, a record, a password...) is saved to it at
+// once, and it is opened again at the next start, so nothing is lost when
+// the window is closed and the passwords asked at login are the saved ones.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +55,12 @@ pub struct State {
     confirm_load: Option<(Format, String)>,
     /// The last exported HTML page, so it can be opened in the browser
     last_html: Option<PathBuf>,
+    /// Where every change is saved; None when the data file could not be
+    /// opened at start (then nothing is overwritten until the user chooses)
+    current: Option<(Format, String)>,
+    /// How long the change history was at the last save: every change adds a
+    /// line to it, so a longer history means something is not saved yet
+    saved_len: usize,
 }
 
 impl Default for State {
@@ -61,6 +71,8 @@ impl Default for State {
             db_path: "ders_programi.db".to_string(),
             confirm_load: None,
             last_html: None,
+            current: None,
+            saved_len: 0,
         }
     }
 }
@@ -87,6 +99,8 @@ pub fn open_at_start() -> (DataStore, State, Status) {
         state.set_path(format, &path);
         match load(format, &path) {
             Ok(store) => {
+                state.current = Some((format, path.clone()));
+                state.saved_len = store.history().len();
                 let status = Status {
                     ok: true,
                     text: pick(format!("{path} açıldı."), format!("Opened {path}.")),
@@ -103,27 +117,92 @@ pub fn open_at_start() -> (DataStore, State, Status) {
                         format!("Could not open {path} ({problem}); the sample data is loaded."),
                     ),
                 };
+                // `current` stays None: the file that failed is not overwritten
                 return (store, state, status);
             }
         }
     }
+
+    // The very first start: the sample data, kept in a new file from now on
     let mut store = DataStore::new();
     sample_data::load(&mut store);
-    let status = Status {
+    let mut status = Status {
         ok: true,
-        text: t(
-            "Örnek veriler yüklendi. Kendi verileriniz için: Kaydet / Yükle.",
-            "Sample data loaded. For your own data: Save / Load.",
-        )
-        .to_string(),
+        text: t("Örnek veriler yüklendi.", "Sample data loaded.").to_string(),
     };
+    if let Some((format, path)) = default_location() {
+        state.set_path(format, &path);
+        match save_to(&store, format, &path) {
+            Ok(()) => {
+                remember(format, &path);
+                state.current = Some((format, path.clone()));
+                state.saved_len = store.history().len();
+                status.text.push_str(&pick(
+                    format!(" Değişiklikler otomatik olarak {path} dosyasına kaydedilir."),
+                    format!(" Changes are saved automatically to {path}."),
+                ));
+            }
+            Err(problem) => {
+                status.ok = false;
+                status.text.push_str(&format!(" {problem}"));
+            }
+        }
+    }
     (store, state, status)
+}
+
+/// Where the data goes when no place was chosen
+fn default_location() -> Option<(Format, String)> {
+    let dir = settings::dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(feature = "sqlite")]
+    let found = (Format::Sqlite, dir.join("timetable.db"));
+    #[cfg(not(feature = "sqlite"))]
+    let found = (Format::CsvFolder, dir.join("data"));
+    Some((found.0, found.1.display().to_string()))
+}
+
+/// Called after every frame: saves to the current data file when something
+/// changed since the last save. A failure is shown once, not every frame.
+pub fn autosave(app: &mut App) {
+    let Some((format, path)) = app.files.current.clone() else {
+        return;
+    };
+    let len = app.store.history().len();
+    if len == app.files.saved_len {
+        return;
+    }
+    app.files.saved_len = len;
+    if let Err(problem) = save_to(&app.store, format, &path) {
+        app.error(pick(
+            format!("Otomatik kayıt başarısız: {problem}"),
+            format!("Automatic save failed: {problem}"),
+        ));
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     widgets::heading(ui, t("Kaydet / Yükle / Dışa aktar", "Save / Load / Export"));
     let can_save = app.can(Permission::SaveData);
     let can_load = app.can(Permission::LoadData);
+    match &app.files.current {
+        Some((_, path)) => ui.label(pick(
+            format!("✔ Her değişiklik otomatik olarak kaydedilir: {path}"),
+            format!("✔ Every change is saved automatically to: {path}"),
+        )),
+        None => ui.colored_label(
+            egui::Color32::from_rgb(214, 140, 40),
+            t(
+                "Otomatik kayıt kapalı: veri dosyası açılamadı. Aşağıdan kaydedin veya yükleyin.",
+                "Automatic saving is off: the data file could not be opened. Save or load below.",
+            ),
+        ),
+    };
+    ui.weak(t(
+        "Başka bir dosyaya kaydettiğinizde veya yüklediğinizde, otomatik kayıt o dosyaya devam eder.",
+        "After you save to or load another file, automatic saving continues in that file.",
+    ));
+    ui.add_space(8.0);
 
     #[cfg(feature = "sqlite")]
     {
@@ -271,15 +350,21 @@ fn save(app: &mut App, format: Format, path: String) {
     let name = app.user().username().to_string();
     // logged first, so the saved history includes the save itself
     app.store.log(&name, &format!("saved the data to {path}"));
-    let result = match format {
-        Format::CsvFolder => storage::save(&app.store, Path::new(&path)),
-        #[cfg(feature = "sqlite")]
-        Format::Sqlite => storage::sqlite::save(&app.store, Path::new(&path)),
-    };
+    let result = save_to(&app.store, format, &path);
     if result.is_ok() {
         remember(format, &path);
+        app.files.current = Some((format, path.clone()));
+        app.files.saved_len = app.store.history().len();
     }
     app.report(result, &pick(format!("Kaydedildi: {path}"), format!("Saved: {path}")));
+}
+
+fn save_to(store: &DataStore, format: Format, path: &str) -> Result<(), String> {
+    match format {
+        Format::CsvFolder => storage::save(store, Path::new(path)),
+        #[cfg(feature = "sqlite")]
+        Format::Sqlite => storage::sqlite::save(store, Path::new(path)),
+    }
 }
 
 fn load(format: Format, path: &str) -> Result<DataStore, String> {
@@ -337,6 +422,8 @@ pub fn confirm_load_window(app: &mut App, ui: &mut Ui) {
             loaded.log(&name, &format!("loaded the data from {path}"));
             app.store = loaded;
             remember(format, &path);
+            app.files.current = Some((format, path.clone()));
+            // the "loaded" line is new, so the next autosave writes it down
             let conflicts = schedule_service::find_conflicts(&app.store).len();
             let s = &app.store;
             let (d, te, c, co, sc) = (

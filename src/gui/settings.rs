@@ -32,8 +32,14 @@ pub fn set(key: &str, value: &str) {
 }
 
 fn file() -> Option<PathBuf> {
+    Some(dir()?.join("settings.txt"))
+}
+
+/// %APPDATA%\timetable on Windows, ~/.config/timetable elsewhere. The
+/// settings live here, and the data when no other place was chosen.
+pub fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("timetable").join("settings.txt"))
+    Some(base.join("timetable"))
 }

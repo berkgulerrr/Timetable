@@ -445,6 +445,14 @@ pub fn translate_password_error(problem: String) -> String {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+        // whatever this frame changed (a password on the login screen too)
+        pages::files::autosave(self);
+    }
+}
+
+impl App {
+    fn frame(&mut self, ui: &mut Ui) {
         if self.user.is_none() {
             self.login_screen(ui);
             return;
