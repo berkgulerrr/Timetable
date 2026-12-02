@@ -1,4 +1,5 @@
-// New after v1.0: the menus for the features in plan section 10.1.
+// The console menus for availability, the automatic timetable, approvals,
+// history, saving and loading, export and users (menu items 9-16).
 // Like menu.rs, nothing here decides a rule; it asks, calls a service, prints.
 
 use std::path::Path;

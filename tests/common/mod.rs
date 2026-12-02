@@ -10,7 +10,7 @@ pub fn at(hour: u16) -> Time {
     Time::new(hour, 0).unwrap()
 }
 
-/// Java: sampleTeachers() in TeacherTest / TeacherServiceTest
+/// Three teachers for the teacher tests
 pub fn sample_teachers() -> Vec<Teacher> {
     vec![
         Teacher::new(1, 250, "o.a", 25).unwrap(),
@@ -53,7 +53,7 @@ pub fn entry(
     .unwrap()
 }
 
-/// Java: ScheduleServiceTest.sampleStore(). A fresh store for every test.
+/// A fresh store for every test.
 ///   Departments 1 and 2. Teachers 1 and 2. Classrooms:
 ///     1 A101 classroom,    capacity 60, projector
 ///     2 A102 classroom,    capacity 10, no projector   (too small on purpose)

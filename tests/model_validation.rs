@@ -1,13 +1,9 @@
-// Ported from ModelValidationTest.java
 // Checks that the models refuse bad data in `new`, so an object that exists is
 // always a valid one. Teacher has its own file, teacher.rs.
 //
-// Java's checkRejected(...) caught IllegalArgumentException.
-// In Rust, `new` returns a Result, so the test is simply `.is_err()`.
-//
-// Dropped from the Java version because the compiler now rules them out:
-//   - null room type, null day, null RoomType.parse input (no null in Rust)
-//   - negative capacity (capacity is a u32, which can't be negative)
+// `new` returns a Result, so a rejected value is simply `.is_err()`.
+// Values the types already rule out (a negative capacity is impossible in a
+// u32) need no test.
 
 mod common;
 
@@ -177,7 +173,7 @@ fn room_type_parsing() {
     );
 }
 
-// New in the Rust version: Time replaces java.time.LocalTime, so it gets its own tests
+// Time parsing and validation
 #[test]
 fn time_parsing() {
     assert_eq!(Time::parse("10:00"), Time::new(10, 0));

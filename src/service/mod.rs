@@ -1,14 +1,7 @@
-// Java package: tr.edu.kodkampi.service
+// The rules of the timetable, as modules of plain functions.
 //
-// Java put static methods in `final` classes with a private constructor so they
-// could never be created. Rust doesn't need that trick: a module of plain
-// functions is exactly "a bag of static methods".
-//
-// Every check returns Ok(()) when it is fine, or Err(message) when it is not.
-// Java's
-//     String problem = check(...);
-//     if (problem != null) { return problem; }
-// becomes a single `check(...)?;` in Rust.
+// Every check returns Ok(()) when it is fine, or Err(message) when it is not,
+// so a list of checks is a list of `check(...)?;` lines.
 
 pub mod classroom_rules;
 pub mod classroom_service;
@@ -19,7 +12,6 @@ pub mod schedule_service;
 pub mod teacher_rules;
 pub mod teacher_service;
 
-// New after v1.0 (plan section 10.1)
 pub mod auth;
 pub mod auto_scheduler;
 pub mod availability_rules;

@@ -1,4 +1,3 @@
-// Ported from DepartmentService.java (owner: Muhammet Ali)
 // Add, find, remove and list operations for departments.
 
 use crate::model::Department;
@@ -49,7 +48,7 @@ pub fn remove_department(departments: &mut Vec<Department>, id: u32) -> Result<(
     Ok(())
 }
 
-/// Finds a department with the given id. None replaces Java's `return null`.
+/// Finds a department with the given id, None when there is none.
 pub fn find_department(departments: &[Department], id: u32) -> Option<&Department> {
     departments.iter().find(|d| d.id() == id)
 }

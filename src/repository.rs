@@ -1,9 +1,7 @@
-// Ported from DataStore.java (owner: Furkan)
 // Holds every record of the program while it is running.
 //
-// Java returned Collections.unmodifiableList(...) to stop callers changing the
-// lists. In Rust the getters return `&[T]`, a read-only borrowed view (a "slice").
-// The compiler itself refuses any attempt to change it, so no wrapper is needed.
+// The getters return `&[T]`, a read-only borrowed view (a "slice"), so callers
+// can't change the lists; every change goes through a method that checks it.
 
 use crate::model::{
     Availability, AvailabilityKind, ChangeRecord, ChangeRequest, Classroom, Course, Department, PendingChange, Role,
@@ -12,7 +10,7 @@ use crate::model::{
 use crate::service::{classroom_service, course_service, department_service, teacher_service};
 
 // `Default` gives every field its empty value (an empty Vec), so `new` is one line.
-// `Clone` (new after v1.0) lets the automatic scheduler and the approval
+// `Clone` lets the automatic scheduler and the approval
 // workflow try changes on a copy and keep the copy only if everything worked.
 #[derive(Debug, Default, Clone)]
 pub struct DataStore {
@@ -21,15 +19,13 @@ pub struct DataStore {
     courses: Vec<Course>,
     classrooms: Vec<Classroom>,
     schedule: Vec<ScheduleEntry>,
-    // ---- new after v1.0 (plan section 10.1)
     availability: Vec<Availability>,
     users: Vec<User>,
     history: Vec<ChangeRecord>,
     pending: Vec<PendingChange>,
 }
 
-/// Java used the strings "teacher", "course", "classroom" for this.
-/// An enum means a typo is a compile error instead of a silent -1.
+/// What still uses a record that is about to be removed.
 #[derive(Clone, Copy)]
 enum UsedBy {
     Teacher,
@@ -82,7 +78,7 @@ impl DataStore {
     // ------------------------------------------------------------ departments
 
     // `department` is moved in: after this call the caller no longer owns it,
-    // the store does. That is ownership doing what Java's GC did for you.
+    // the store does.
     pub fn add_department(&mut self, department: Department) -> Result<(), String> {
         department_service::add_department(&mut self.departments, department)
     }
@@ -375,8 +371,7 @@ impl DataStore {
     }
 
     // ------------------------------------------------------------- next ids
-    // Java had five copies of the same while loop. Here the loop is written once
-    // and each method passes in "is this id taken?" as a closure (a lambda).
+    // One loop for every kind of record: each method passes in "is this id taken?" as a closure (a lambda).
 
     pub fn next_schedule_entry_id(&self) -> u32 {
         smallest_free_id(|id| self.find_schedule_entry(id).is_some())

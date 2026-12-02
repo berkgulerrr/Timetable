@@ -1,5 +1,4 @@
-// New after v1.0 (plan section 10.1: "Rol tabanli kullanici girisi, degisiklik
-// gecmisi ve onay sureci").
+// The approval process.
 //
 // Every timetable change made from the menu goes through here:
 //   Admin  -> applied at once

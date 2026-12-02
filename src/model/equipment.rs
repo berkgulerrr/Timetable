@@ -1,6 +1,5 @@
-// New after v1.0 (plan section 10.1: "Derslik ozelliklerinin daha ayrintili modellenmesi").
-// The projector stays its own `bool` on Classroom and Course, as in the Java
-// model. Everything else a room can have is listed here.
+// What a classroom can have, and a course can need. The projector is its own
+// `bool` on Classroom and Course; everything else is listed here.
 
 use std::fmt;
 

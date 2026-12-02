@@ -1,4 +1,4 @@
-// Ported from TeacherServiceTest.java
+// Adding, finding, removing and listing teachers.
 
 mod common;
 
@@ -43,7 +43,6 @@ fn add_teacher_accepts() {
     let departments = sample_departments();
     let new_teacher = Teacher::new(4, 300, "y.k", 18).unwrap();
     // `new_teacher` is MOVED into the list below, so keep a copy to compare against.
-    // (Java compared object identity with ==; after a move that question no longer exists.)
     let expected = new_teacher.clone();
 
     let result = teacher_service::add_teacher(&mut teachers, &departments, new_teacher);
@@ -100,7 +99,7 @@ fn find_teacher_works() {
 
     let found = teacher_service::find_teacher(&teachers, 3).expect("finds id 3");
     assert_eq!(found.full_name(), "e.r", "returns the correct teacher");
-    // std::ptr::eq is Rust's version of Java's == on objects: same address?
+    // std::ptr::eq: the same address, so a reference and not a copy
     assert!(
         std::ptr::eq(found, &teachers[2]),
         "returns a reference into the list, not a copy"
@@ -150,7 +149,7 @@ fn list_teachers_works() {
     teacher_service::list_teachers(&[]);
     let teachers = sample_teachers();
     teacher_service::list_teachers(&teachers);
-    // It only gets `&[Teacher]`, so it *can't* modify the list; the compiler guarantees
-    // what Java had to test. Kept for parity:
+    // It only gets `&[Teacher]`, so the compiler already guarantees it can't
+    // change the list; checked anyway:
     assert_eq!(teachers.len(), 3);
 }

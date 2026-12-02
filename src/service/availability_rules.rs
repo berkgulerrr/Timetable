@@ -1,4 +1,4 @@
-// New after v1.0 (plan section 10.1): teacher availability.
+// Teacher availability.
 //   Unavailable blocks are a hard rule: add_entry refuses a lesson there.
 //   Preferred blocks are a wish: only the automatic scheduler looks at them.
 

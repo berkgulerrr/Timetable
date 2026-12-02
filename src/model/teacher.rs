@@ -1,4 +1,4 @@
-// Ported from Teacher.java (owner: Berk)
+// A teacher of one department, with a weekly hour limit.
 
 use std::fmt;
 
@@ -13,7 +13,6 @@ pub struct Teacher {
 }
 
 impl Teacher {
-    // Java: public static final int ... -> associated constants
     pub const MIN_WEEKLY_HOURS: u32 = 1;
     pub const MAX_WEEKLY_HOURS: u32 = 40;
     pub const MIN_ID: u32 = 1;

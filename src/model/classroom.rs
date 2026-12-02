@@ -1,4 +1,3 @@
-// Ported from Classroom.java (owner: Baris)
 // A room a lesson can be given in.
 
 use std::fmt;
@@ -13,9 +12,9 @@ pub struct Classroom {
     building_name: String,
     floor: i32, // i32 because basements are negative floors
     capacity: u32,
-    room_type: RoomType, // can't be null, so Java's "room type is required" check is gone
+    room_type: RoomType,
     has_projector: bool,
-    /// New after v1.0: everything besides the projector. Sorted, no repeats.
+    /// Everything besides the projector. Sorted, no repeats.
     equipment: Vec<Equipment>,
 }
 
@@ -55,7 +54,6 @@ impl Classroom {
 
     /// Adds the extra equipment, builder style:
     /// `Classroom::new(...)?.with_equipment(&[Equipment::Smartboard])`.
-    /// `new` keeps its v1.0 arguments, so older code still compiles.
     pub fn with_equipment(mut self, equipment: &[Equipment]) -> Classroom {
         self.equipment = normalize(equipment);
         self

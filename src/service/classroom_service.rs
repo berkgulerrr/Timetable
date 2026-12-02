@@ -1,4 +1,3 @@
-// Ported from ClassroomService.java (owner: Baris)
 // Add, find, remove and list operations for classrooms.
 
 use crate::model::Classroom;

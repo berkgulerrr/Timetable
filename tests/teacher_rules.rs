@@ -1,6 +1,4 @@
-// Ported from TeacherRulesTest.java
-//
-// Dropped because the compiler now rules them out: null day, null time.
+// The teacher rules: busy hours and the weekly hour limit.
 
 mod common;
 

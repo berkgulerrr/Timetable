@@ -1,5 +1,4 @@
-// New after v1.0: saving to and loading from CSV files, and the Excel / HTML
-// export (plan section 10.1).
+// Saving to and loading from CSV files, and the Excel / HTML export.
 
 mod common;
 

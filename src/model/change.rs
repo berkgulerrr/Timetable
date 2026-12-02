@@ -1,4 +1,4 @@
-// New after v1.0 (plan section 10.1: change history and approval process).
+// The change history and the approval process.
 //   ChangeRecord  - one line of the history: who did what, and when
 //   ChangeRequest - a timetable change an editor asked for
 //   PendingChange - a ChangeRequest waiting for an admin

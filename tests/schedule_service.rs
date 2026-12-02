@@ -1,5 +1,4 @@
-// Ported from ScheduleServiceTest.java
-// The twelve acceptance scenarios T01 to T12 from section 9.1 of the plan.
+// The timetable rules: twelve acceptance scenarios, T01 to T12.
 // Every test builds its own DataStore, so no test can affect another one.
 //
 // Note on `.unwrap_err()`: it gives the Err message, and makes the test fail
@@ -226,7 +225,7 @@ fn t12_filtered_and_sorted_listing() {
         "Monday lessons are sorted by start time"
     );
 
-    // Java passed 0 / null for "don't filter". Rust passes None.
+    // None means "don't filter by this".
     assert_eq!(
         filter(&store, None, Some(1), None, None).len(),
         2,
@@ -297,7 +296,7 @@ fn extra_remove_and_conflict_report() {
     );
 }
 
-// New in the Rust version: describe() pads its columns the way String.format did
+// describe() shows names and pads its columns
 #[test]
 fn describe_uses_names() {
     let mut store = sample_store();

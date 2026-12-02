@@ -14,7 +14,7 @@ rpassword = "7.5.5"
 # native open/save dialogs (rfd).
 eframe = { version = "0.38.0", optional = true }
 rfd = { version = "0.18.0", optional = true }
-# Only for saving to a SQLite database (plan section 10.1). "bundled" compiles
+# Only for saving to a SQLite database. "bundled" compiles
 # SQLite itself from C, so nothing has to be installed besides a C compiler
 # (the MSVC Build Tools on Windows).
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }

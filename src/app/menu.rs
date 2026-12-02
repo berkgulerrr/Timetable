@@ -1,14 +1,13 @@
-// Ported from Main.java (owner: Furkan)
+// The console app's main menu.
 // This file only shows menus and prints answers. Every rule lives in the
 // service modules, so nothing here decides whether a lesson is allowed.
 //
-// Java kept the DataStore in a `static` field. Rust avoids global mutable
-// state, so `run` owns the store and lends it to each function: `&store` to
+// There is no global state: `run` owns the store and lends it to each function: `&store` to
 // read it, `&mut store` to change it.
 //
-// New after v1.0: a user logs in first, every menu item checks the user's
-// role, and every change is written to the change history. The new menus
-// (items 9-16) live in feature_menus.rs.
+// A user logs in first, every menu item checks the user's role, and every
+// change is written to the change history. Menu items 9-16 live in
+// feature_menus.rs.
 
 use std::fmt::Display;
 
@@ -28,7 +27,7 @@ use crate::util::{
 
 const LINE: &str = "----------------------------------------------------------------";
 
-/// Java: Main.main
+/// Runs the console app until the user chooses "exit"
 pub fn run() {
     println!("=== KOD KAMPI DERS PROGRAMI ===");
     let mut store = DataStore::new();
@@ -190,8 +189,7 @@ fn add_department(store: &mut DataStore, user: &User) {
     println!("Assigned id: {id}");
     let code = read_text("Department code:");
     let name = read_text("Department name:");
-    // Java needed try/catch around the constructor. `and_then` runs the add
-    // only if `new` gave Ok, otherwise it passes the Err straight through.
+    // `and_then` runs the add only if `new` gave Ok, otherwise it passes the Err straight through.
     let result = Department::new(id, &code, &name).and_then(|d| store.add_department(d));
     report_logged(store, user, result, "Department added.", &format!("added department [{id}] {code}"));
 }
@@ -441,7 +439,7 @@ pub(super) fn print_schedule(store: &DataStore, entries: &[&ScheduleEntry]) {
 }
 
 /// Prints every record of a list, or a message when the list is empty.
-/// Java: `List<?>` + toString(). Rust: any slice whose items implement Display.
+/// Works for any slice whose items implement Display.
 pub(super) fn print_all<T: Display>(records: &[T], empty_message: &str) {
     if records.is_empty() {
         println!("{empty_message}");

@@ -1,9 +1,5 @@
-// Ported from InputHelper.java (owner: Furkan)
 // Every read from the keyboard happens here.
 // Nothing here can close the program because of a wrong input, it just asks again.
-//
-// Java had several `readInt` overloads. Rust has no overloading, so each
-// version gets its own name instead.
 
 use std::fmt::Display;
 use std::io::{self, Write};
@@ -21,8 +17,8 @@ pub fn read_line(prompt: &str) -> String {
 
     let mut line = String::new();
     match io::stdin().read_line(&mut line) {
-        // 0 bytes means the input ended (Ctrl+D / Ctrl+Z). Java's Scanner would
-        // throw here; asking again would loop forever, so exit cleanly instead.
+        // 0 bytes means the input ended (Ctrl+D / Ctrl+Z). Asking again would
+        // loop forever, so exit cleanly instead.
         Ok(0) | Err(_) => {
             println!();
             println!("Input closed. Exiting...");
@@ -104,8 +100,7 @@ where
     }
 }
 
-/// Reads a number that may be skipped. None when the user just presses enter
-/// (Java returned 0 for that).
+/// Reads a number that may be skipped. None when the user just presses enter.
 pub fn read_optional_number(prompt: &str) -> Option<u32> {
     loop {
         let line = read_line(&format!("{prompt} (leave empty to skip)"));
@@ -174,7 +169,6 @@ pub fn read_room_type(prompt: &str) -> RoomType {
     }
 }
 
-// ------------------------------------------------------ new after v1.0
 
 /// Reads a line, or gives `default` when the user just presses enter
 pub fn read_text_or(prompt: &str, default: &str) -> String {

@@ -1,7 +1,5 @@
-// Ported from ScheduleEntry.java (owner: Muhammet Ali)
 // One lesson in the timetable. It stores ids, not references to the Course,
-// Teacher and Classroom. That was already the Java design, and in Rust it's
-// what keeps the borrow checker happy: no struct holds a borrow of another.
+// Teacher and Classroom, so no struct holds a borrow of another.
 
 use std::fmt;
 
@@ -26,7 +24,7 @@ impl ScheduleEntry {
     pub const MAX_CLASS_YEAR: u32 = 4;
 
     /// Creates a lesson, rejects bad ids, a bad class year and a bad time range
-    #[allow(clippy::too_many_arguments)] // matches the Java constructor
+    #[allow(clippy::too_many_arguments)] // each one is a required field
     pub fn new(
         id: u32,
         course_id: u32,
@@ -63,7 +61,7 @@ impl ScheduleEntry {
         })
     }
 
-    // Getters (no setters: every field was `final` in Java)
+    // Getters only: a lesson is replaced, never changed in place
     pub fn id(&self) -> u32 {
         self.id
     }

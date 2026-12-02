@@ -1,4 +1,4 @@
-// Java package: tr.edu.kodkampi.app
+// The console app: menus, and the sample data both apps start with.
 
 mod feature_menus;
 mod menu;

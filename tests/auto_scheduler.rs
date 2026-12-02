@@ -1,5 +1,4 @@
-// New after v1.0: automatic timetable generation with backtracking
-// (plan section 10.1).
+// The automatic timetable (backtracking).
 
 mod common;
 

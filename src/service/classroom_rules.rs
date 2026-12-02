@@ -1,4 +1,3 @@
-// Ported from ClassroomRules.java (owner: Baris)
 // Rules that can reject a lesson because of the classroom.
 
 use super::classroom_service;
@@ -83,7 +82,7 @@ pub fn check_projector(classroom: &Classroom, course: &Course) -> Result<(), Str
     Ok(())
 }
 
-/// Err if the course needs equipment the room does not have (new after v1.0).
+/// Err if the course needs equipment the room does not have.
 /// Every missing item is named, not only the first one.
 pub fn check_equipment(classroom: &Classroom, course: &Course) -> Result<(), String> {
     let missing: Vec<Equipment> = course

@@ -1,5 +1,4 @@
-// New after v1.0 (plan section 10.1: "Rol tabanli kullanici girisi, degisiklik
-// gecmisi ve onay sureci").
+// Users, roles and permissions.
 //
 // Each user has a role and a password. Only an Argon2 hash of the password is
 // kept (see password.rs). A user without a password yet (a new installation,

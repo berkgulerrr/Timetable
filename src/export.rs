@@ -1,4 +1,4 @@
-// New after v1.0 (plan section 10.1: "PDF/Excel ders programi ciktisi").
+// Exporting the timetable for Excel and for printing / PDF.
 //
 // Without outside crates the program can't write .xlsx or .pdf files itself,
 // so it writes the two formats those programs open best:

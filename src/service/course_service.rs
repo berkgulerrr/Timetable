@@ -1,4 +1,3 @@
-// Ported from CourseService.java (owner: Ege)
 // Add, find, remove and list operations for courses.
 
 use crate::model::{Course, Department};

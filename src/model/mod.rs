@@ -1,4 +1,4 @@
-// Java package: tr.edu.kodkampi.model
+// The records of the timetable and their validation.
 
 mod availability;
 mod change;
@@ -29,12 +29,11 @@ pub use user::{Permission, Role, User};
 
 use std::fmt::Display;
 
-// The same three checks were copy-pasted into every Java model class.
-// Here they are written once and shared. `T: PartialOrd + Display` means
+// Checks every record uses, written once. `T: PartialOrd + Display` means
 // "any type that can be compared and printed", so it works for u32 ids and
-// for the i32 floor alike (like a Java generic <T extends Comparable<T>>).
+// for the i32 floor alike.
 
-/// Err when `value` is below `min`. Message matches the Java one.
+/// Err when `value` is below `min`.
 pub(crate) fn check_at_least<T: PartialOrd + Display>(
     value: T,
     min: T,
@@ -46,7 +45,7 @@ pub(crate) fn check_at_least<T: PartialOrd + Display>(
     Ok(())
 }
 
-/// Err when `value` is outside `min..=max`. Message matches the Java one.
+/// Err when `value` is outside `min..=max`.
 pub(crate) fn check_range<T: PartialOrd + Display>(
     value: T,
     min: T,

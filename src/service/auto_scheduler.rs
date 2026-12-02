@@ -1,5 +1,4 @@
-// New after v1.0 (plan section 10.1: "Otomatik program uretimi icin
-// backtracking, constraint satisfaction veya optimizasyon algoritmalari").
+// The automatic timetable (backtracking).
 //
 // The user says which teacher gives which course. The scheduler then finds a
 // day, a time and a room for every hour the course still needs, using
@@ -10,7 +9,7 @@
 //   3. Try its possible (day, start, room) places, best ones first:
 //      the teacher's preferred hours, then days the course isn't on yet,
 //      then the days the students have the fewest lessons.
-//   4. Place it with schedule_service::add_entry, so every v1.0 rule applies
+//   4. Place it with schedule_service::add_entry, so every rule applies
 //      exactly as when a person adds the lesson by hand. Then go to the next block.
 //   5. If a later block can't be placed anywhere, undo the last choice and try
 //      the next place for it ("backtrack").

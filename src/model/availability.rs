@@ -1,5 +1,3 @@
-// New after v1.0 (plan section 10.1: "Ogretim elemani uygunluk tercihleri ve
-// zorunlu/uygun olmayan saatler").
 // A block of time in a teacher's week that is either off-limits or preferred.
 
 use std::fmt;

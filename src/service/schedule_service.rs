@@ -1,4 +1,3 @@
-// Ported from ScheduleService.java (owner: Muhammet Ali)
 // The engine of the program. It puts a lesson on the timetable only when the
 // teacher, the classroom and the student group checks all pass.
 
@@ -88,8 +87,7 @@ pub fn remove_entry(store: &mut DataStore, entry_id: u32) -> Result<(), String> 
 }
 
 /// The whole timetable sorted by day, then start time, then id.
-/// Java needed a 10-line comparator. Tuples compare field by field, so a
-/// (day, start, id) key does the same thing.
+/// Tuples compare field by field, so a (day, start, id) key is enough.
 pub fn list_sorted(store: &DataStore) -> Vec<&ScheduleEntry> {
     let mut sorted: Vec<&ScheduleEntry> = store.schedule().iter().collect();
     sorted.sort_by_key(|e| (e.day(), e.start_time(), e.id()));
@@ -97,7 +95,6 @@ pub fn list_sorted(store: &DataStore) -> Vec<&ScheduleEntry> {
 }
 
 /// The sorted timetable, keeping only the lessons that match the filters.
-/// Java used 0 / null for "don't filter by this". Option says that directly:
 /// None means "every value is fine".
 pub fn filter(
     store: &DataStore,
@@ -119,7 +116,7 @@ pub fn filter(
 
 /// One entry as a readable line, with names instead of only ids
 pub fn describe(store: &DataStore, e: &ScheduleEntry) -> String {
-    // `map_or(default, f)`: default when None, f(value) when Some. Java's `x == null ? "?" : ...`
+    // `map_or(default, f)`: default when None, f(value) when Some
     let course_text = store
         .find_course(e.course_id())
         .map_or("?".to_string(), |c| format!("{} {}", c.code(), c.name()));
@@ -130,7 +127,7 @@ pub fn describe(store: &DataStore, e: &ScheduleEntry) -> String {
         .find_classroom(e.classroom_id())
         .map_or("?", |c| c.code());
 
-    // {:<28} = Java's %-28s (left-aligned, padded to 28)
+    // {:<28}: left-aligned, padded to 28
     format!(
         "[{}] {:<9} {}-{} | {:<28} | {:<18} | {:<6} | {}. sinif",
         e.id(),
@@ -151,7 +148,7 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
     let mut problems = Vec::new();
     let entries = list_sorted(store);
 
-    // New after v1.0: a lesson inside the teacher's unavailable hours
+    // A lesson inside the teacher's unavailable hours
     // (possible only through a loaded file, add_entry refuses it)
     for e in &entries {
         if let Err(problem) = availability_rules::check_teacher_available(

@@ -1,4 +1,3 @@
-// Ported from TeacherRules.java (owner: Berk)
 // Rules that can reject a lesson because of the teacher.
 
 use super::teacher_service;
@@ -53,7 +52,6 @@ pub fn check_teacher_free(
 }
 
 /// Err if the new lesson would put the teacher over their weekly hour limit.
-/// Takes `&Teacher`, which can't be null, so Java's "Teacher was not found." case is gone.
 pub fn check_max_weekly_hours(
     teacher: &Teacher,
     schedule: &[ScheduleEntry],
@@ -90,8 +88,7 @@ pub fn validate_teacher_for_assignment(
     start: Time,
     end: Time,
 ) -> Result<(), String> {
-    // Java checked "exists" and then searched again to get the teacher.
-    // Here one search does both: no teacher -> Err, otherwise we hold it.
+    // One search finds the teacher and checks it exists: no teacher -> Err, otherwise we hold it.
     let teacher = teacher_service::find_teacher(teachers, teacher_id)
         .ok_or_else(|| format!("Teacher with the id [{teacher_id}] was not found."))?;
     check_teacher_free(schedule, teacher_id, day, start, end)?;

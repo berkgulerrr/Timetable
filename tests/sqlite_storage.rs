@@ -1,5 +1,5 @@
-// New after v1.0: saving to and loading from a SQLite database
-// (plan section 10.1). Only built with the `sqlite` feature.
+// Saving to and loading from a SQLite database.
+// Only built with the `sqlite` feature.
 #![cfg(feature = "sqlite")]
 
 mod common;

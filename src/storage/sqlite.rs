@@ -1,4 +1,4 @@
-// New after v1.0 (plan section 10.1: "SQLite veya PostgreSQL veritabani kullanimi").
+// Saving to and loading from a SQLite database.
 //
 // The same nine tables as the CSV folder (storage::TABLES), in one SQLite
 // file. The database also guards the data on its own: primary keys, unique

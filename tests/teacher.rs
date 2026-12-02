@@ -1,8 +1,5 @@
-// Ported from TeacherTest.java
-//
-// Dropped because the compiler now rules them out:
-//   - null name (no null in Rust)
-//   - negative id, negative hours, negative departmentId (they are u32)
+// Teacher validation.
+// Negative ids and hours need no test: they are u32, so they can't be written.
 
 mod common;
 

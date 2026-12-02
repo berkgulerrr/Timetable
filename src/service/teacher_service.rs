@@ -1,4 +1,4 @@
-// Ported from TeacherService.java (owner: Berk)
+// Add, find, remove and list operations for teachers.
 
 use crate::model::{Department, Teacher};
 

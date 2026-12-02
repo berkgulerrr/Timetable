@@ -1,5 +1,4 @@
-// New after v1.0 (plan section 10.1: "Kayitlarin JSON/CSV dosyasina kaydedilip
-// tekrar yuklenmesi" and "SQLite veya PostgreSQL veritabani kullanimi").
+// Saving and loading.
 //
 // Saving turns the DataStore into nine tables of text rows; loading turns rows
 // back into records. Two places can hold those tables:

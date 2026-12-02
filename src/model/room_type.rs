@@ -1,8 +1,6 @@
-// Ported from RoomType.java
 // The kinds of room a lesson can be given in.
 
-/// Java enums carry fields through a constructor (`CLASSROOM("Derslik")`).
-/// A Rust enum is just the variants; the label comes from a `match` instead.
+/// The label of each variant comes from a `match`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RoomType {
     Classroom,
@@ -11,7 +9,7 @@ pub enum RoomType {
 }
 
 impl RoomType {
-    /// Java: values()
+    /// Every room type, in menu order
     pub const ALL: [RoomType; 3] = [
         RoomType::Classroom,
         RoomType::Laboratory,
@@ -27,7 +25,7 @@ impl RoomType {
         }
     }
 
-    /// Java: name(), e.g. "COMPUTER_LAB"
+    /// The name used in saved files, e.g. "COMPUTER_LAB"
     pub fn name(self) -> &'static str {
         match self {
             RoomType::Classroom => "CLASSROOM",

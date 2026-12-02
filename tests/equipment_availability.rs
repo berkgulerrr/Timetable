@@ -1,5 +1,4 @@
-// New after v1.0: detailed classroom equipment and teacher availability
-// (plan section 10.1).
+// Classroom equipment and teacher availability.
 
 mod common;
 

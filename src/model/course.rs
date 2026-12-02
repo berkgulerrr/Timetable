@@ -1,4 +1,3 @@
-// Ported from Course.java (owner: Ege)
 // A lesson that belongs to one department and one class year.
 
 use std::fmt;
@@ -17,7 +16,7 @@ pub struct Course {
     weekly_hours: u32,
     required_room_type: RoomType,
     projector_required: bool,
-    /// New after v1.0: what the room must have besides a projector
+    /// What the room must have besides a projector
     required_equipment: Vec<Equipment>,
 }
 
@@ -32,8 +31,7 @@ impl Course {
     pub const MAX_WEEKLY_HOURS: u32 = 12;
 
     /// Creates a course, rejects blank fields and numbers outside the allowed ranges.
-    // Clippy warns above 7 arguments. Kept to match the Java constructor;
-    // a builder or a "NewCourse" struct would be the usual Rust fix.
+    // Clippy warns above 7 arguments; each one is a required field.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: u32,
@@ -67,7 +65,7 @@ impl Course {
         })
     }
 
-    /// Builder style, so `new` keeps its v1.0 arguments:
+    /// Adds the required equipment, builder style:
     /// `Course::new(...)?.with_required_equipment(&[Equipment::Smartboard])`
     pub fn with_required_equipment(mut self, equipment: &[Equipment]) -> Course {
         self.required_equipment = normalize(equipment);

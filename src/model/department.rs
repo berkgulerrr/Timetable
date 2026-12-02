@@ -1,11 +1,10 @@
-// Ported from Department.java (owner: Muhammet Ali)
 // A department of the faculty.
 
 use std::fmt;
 
 use super::non_blank;
 
-/// Fields are private (no `pub`), like Java's `private`. That way the only way to
+/// Fields are private (no `pub`). That way the only way to
 /// get a Department is through `new`, so every Department that exists is valid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Department {
@@ -15,7 +14,7 @@ pub struct Department {
 }
 
 impl Department {
-    /// Java threw IllegalArgumentException; here the caller gets an Err to handle.
+    /// Err when the id is 0 or the code or name is blank.
     pub fn new(id: u32, code: &str, name: &str) -> Result<Department, String> {
         // u32 can't be negative, so only 0 is left to reject
         if id == 0 {
@@ -43,7 +42,7 @@ impl Department {
     }
 
     // Setters take `&mut self`. On error, `?` returns before the assignment,
-    // so the old value stays, exactly like the Java version.
+    // so the old value stays.
     pub fn set_code(&mut self, code: &str) -> Result<(), String> {
         self.code = non_blank(code, "Department code cannot be null or empty.")?;
         Ok(())

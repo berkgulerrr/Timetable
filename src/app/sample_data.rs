@@ -1,4 +1,3 @@
-// Ported from SampleData.java
 // Example records so the menu has something to work with as soon as it opens.
 // Two departments, five teachers, seven classrooms and eight courses.
 
@@ -10,8 +9,7 @@ use crate::repository::DataStore;
 
 /// Fills an empty DataStore with the example records.
 ///
-/// Java ignored the messages that `add...` returned. Rust warns when a Result
-/// is ignored, which is a good thing, so each one is unwrapped with `expect`.
+/// Each `add...` returns a Result, and each one is unwrapped with `expect`.
 /// If the sample data were ever wrong, the program would stop right here with
 /// a clear message instead of silently starting with missing records.
 pub fn load(store: &mut DataStore) {
@@ -112,7 +110,7 @@ fn load_classrooms(store: &mut DataStore) {
     }
 }
 
-/// The extra equipment of each sample classroom (new after v1.0)
+/// The extra equipment of each sample classroom
 fn sample_equipment(code: &str) -> &'static [Equipment] {
     match code {
         "A101" => &[Equipment::WheelchairAccess],

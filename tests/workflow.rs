@@ -1,5 +1,4 @@
-// New after v1.0: roles, change history and the approval process
-// (plan section 10.1).
+// Roles, the change history and the approval process.
 
 mod common;
 
