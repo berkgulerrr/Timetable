@@ -3,18 +3,22 @@
 use super::teacher_service;
 use crate::model::{ScheduleEntry, Teacher, Time, Weekday, check_time_range};
 
+// The lesson lists below are `impl IntoIterator<Item = &ScheduleEntry>`: the
+// whole timetable (`store.schedule()`, a slice) or only the lessons the
+// store's index picked out (`store.lessons_of_teacher_on(...)`) both fit.
+
 /// The lessons of one teacher, as a new Vec of references.
 /// The Vec is new, but the entries inside are borrowed from `schedule`, so
 /// nothing is copied and nothing in the real timetable can be changed through it.
-pub fn entries_of(schedule: &[ScheduleEntry], teacher_id: u32) -> Vec<&ScheduleEntry> {
+pub fn entries_of<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, teacher_id: u32) -> Vec<&'a ScheduleEntry> {
     schedule
-        .iter()
+        .into_iter()
         .filter(|e| e.teacher_id() == teacher_id)
         .collect()
 }
 
 /// How many minutes the teacher is already busy this week
-pub fn assigned_minutes(schedule: &[ScheduleEntry], teacher_id: u32) -> u32 {
+pub fn assigned_minutes<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, teacher_id: u32) -> u32 {
     entries_of(schedule, teacher_id)
         .iter()
         .map(|e| e.length_in_minutes())
@@ -30,8 +34,8 @@ pub fn check_teacher_exists(teachers: &[Teacher], teacher_id: u32) -> Result<(),
 }
 
 /// Err if the teacher is busy then, even if the other lesson is in another classroom
-pub fn check_teacher_free(
-    schedule: &[ScheduleEntry],
+pub fn check_teacher_free<'a>(
+    schedule: impl IntoIterator<Item = &'a ScheduleEntry>,
     teacher_id: u32,
     day: Weekday,
     start: Time,
@@ -52,9 +56,9 @@ pub fn check_teacher_free(
 }
 
 /// Err if the new lesson would put the teacher over their weekly hour limit.
-pub fn check_max_weekly_hours(
+pub fn check_max_weekly_hours<'a>(
     teacher: &Teacher,
-    schedule: &[ScheduleEntry],
+    schedule: impl IntoIterator<Item = &'a ScheduleEntry>,
     start: Time,
     end: Time,
 ) -> Result<(), String> {

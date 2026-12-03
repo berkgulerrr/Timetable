@@ -8,6 +8,10 @@ by itself.
 
 ## Features
 
+- **Faculties, departments and programs:** a department belongs to a faculty
+  and can have programs (for example Turkish and English), each with its own
+  student groups. A teacher has a home department but can teach in any
+  faculty; the app shows who is teaching outside their faculty.
 - **Weekly timetable** with filters by department, teacher, classroom and day,
   as a week grid or a list, and a live conflict report.
 - **Conflict checks** on every lesson: a teacher or classroom can't be in two
@@ -26,8 +30,17 @@ by itself.
   administrator's approval. A *viewer* can only look. Every change is
   recorded in a change history with the user and time.
 - **Passwords:** stored only as salted Argon2id hashes.
+- **Bulk import** of faculties, departments, programs, teachers, classrooms
+  and courses from CSV files (Excel: Save as CSV), with a report that names
+  the line and the reason for every row that can't be taken.
 - **Saving:** to a SQLite database or a folder of CSV files. The desktop app
-  saves every change automatically.
+  saves every change automatically, writing only what changed.
+- **Shared database:** several people can work on one `.db` file at once,
+  for example in a shared network folder. Each window sees the others'
+  changes within a few seconds, and changes saved at the same moment are
+  merged instead of overwriting each other.
+- **University scale:** lookups use indexes, so 10,000 teachers and 20,000
+  lessons are built and checked for conflicts in well under a second.
 - **Export:** an Excel-friendly CSV, and a printable HTML week view that you
   can print or save as PDF from a browser.
 - **Two languages:** the desktop app is in Turkish or English and remembers
@@ -52,13 +65,13 @@ The menu on the left has these pages:
 | Page | What it does |
 |---|---|
 | Timetable | Week grid or list, filters, add or delete lessons, conflict report |
-| Records | Departments, teachers, courses and classrooms (with equipment) |
+| Records | Faculties, departments, programs, teachers, courses and classrooms (with equipment) |
 | Availability | Each teacher's unavailable and preferred hours |
 | Automatic timetable | Pick a teacher per course (or assign them in one click) and build the timetable |
 | Pending approvals | Editors' timetable changes waiting for an administrator |
 | Change history | Who changed what, and when |
 | Users | Add and delete users, reset passwords |
-| Save / Load / Export | SQLite database, CSV folder, Excel CSV and printable HTML/PDF |
+| Save / Load / Export | SQLite database, CSV folder, bulk import, Excel CSV and printable HTML/PDF |
 
 **Saving.** Every change (a lesson, a record, a password) is saved at once to
 the current data file. That file is opened again at the next start. The first
@@ -71,10 +84,33 @@ until you choose a file, so it never overwrites a damaged file.
 bottom of the menu. The choice also applies to exported files and is stored
 in `%APPDATA%\timetable\settings.txt`.
 
-**Sharing data between computers.** Each computer keeps its own data file. To
-work on the same data, use Save → SQLite, send the `.db` file, and use Load on
-the other computer. After loading, you log in with the users and passwords
-from that file.
+**Bulk import.** On the Save / Load / Export page, pick what the file holds
+(teachers, courses, ...), use **Save template** to get a CSV with the right
+columns, fill it in Excel and save it as CSV. **Check** lists the problems by
+line number without changing anything; **Import** adds the records. By
+default a file with any wrong row adds nothing; tick "skip the rows with
+problems" to add the right ones. Columns may come in any order, with English
+or Turkish headers (`department` or `bölüm`), separated by commas,
+semicolons or tabs. Other records are named by their codes (`BLM`), and the
+app chooses the ids. Files from Turkish Excel (Windows-1254) are read too.
+
+**Working together on one database.** Put the `.db` file in a folder everyone
+can reach (a network share), and on each computer use Save / Load → SQLite →
+Load on that file. From then on:
+
+- each change is written as just the rows that changed,
+- every window checks the file every few seconds and shows the others'
+  changes,
+- if two people save at the same moment, the second save is merged on top of
+  the first. A record only one of them changed keeps that change. If both
+  changed the same record, the first save wins and the second person is told.
+  If both added a record with the same id, the second one gets a new id. A
+  lesson that would clash with one just saved by someone else is not kept,
+  and its author is told.
+
+SQLite's file locking lets one window write at a time. That works well for a
+team on a reliable network share. For a whole university with many editors,
+the next step is a database server with the app as its client.
 
 ## Passwords
 
@@ -93,7 +129,8 @@ from that file.
 
 `timetable.exe` has the same features as a numbered text menu. It starts with
 the sample data. Use menu 13 to save to or load from SQLite or a CSV folder,
-and menu 14 to export.
+menu 14 to export, menu 17 for faculties and programs, and menu 18 for bulk
+import (it can also write the empty templates).
 
 ## Building from source
 
@@ -104,6 +141,8 @@ Build Tools, because SQLite is compiled from C as part of the build.
 cargo run --bin timetable-gui     # the desktop app
 cargo run                         # the console app
 cargo test                        # all tests
+cargo test --release --test scale -- --ignored --nocapture
+                                  # the 10,000 teacher / 20,000 lesson test
 cargo build --release             # optimised exe files in target\release
 ```
 
@@ -127,9 +166,11 @@ saving only.
 | Path | Contents |
 |---|---|
 | `src/model/` | the records (department, teacher, course, classroom, lesson, user, ...) and their validation |
-| `src/repository.rs` | `DataStore`, which holds every record in memory |
+| `src/repository.rs`, `src/repository/index.rs` | `DataStore`, which holds every record in memory, and the indexes that find records and lessons without scanning |
 | `src/service/` | the rules: conflicts, availability, automatic timetable, approval workflow, login |
 | `src/storage.rs`, `src/storage/sqlite.rs` | saving and loading as CSV files or SQLite; both use one set of table definitions |
+| `src/storage/sqlite/shared.rs` | one database file shared by several windows: saving only the changed rows, noticing other saves, merging |
+| `src/import.rs` | bulk import from CSV, with templates and a report |
 | `src/export.rs` | Excel CSV and printable HTML |
 | `src/gui/` | the desktop app |
 | `src/app/` | the console app and the sample data |

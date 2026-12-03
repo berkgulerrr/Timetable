@@ -5,6 +5,7 @@
 //!   service     the rules: conflicts, availability, scheduling, approvals, login
 //!   storage     saving and loading (CSV files or SQLite)
 //!   export      Excel CSV and printable HTML
+//!   import      bulk import of records from CSV, with a report
 //!   app         the console app;  gui: the desktop app
 //!
 //! Nothing panics on bad input:
@@ -20,6 +21,7 @@ pub mod util;
 
 mod csv;
 pub mod export;
+pub mod import;
 pub mod lang;
 pub mod storage;
 

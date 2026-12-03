@@ -80,7 +80,7 @@ struct Block {
 pub fn remaining_minutes(store: &DataStore, course_id: u32) -> u32 {
     match store.find_course(course_id) {
         Some(course) => (course.weekly_hours() * 60)
-            .saturating_sub(course_rules::assigned_minutes(store.schedule(), course_id)),
+            .saturating_sub(course_rules::assigned_minutes(store.lessons_of_course(course_id), course_id)),
         None => 0,
     }
 }
@@ -193,7 +193,7 @@ fn build_blocks(
 
     for (teacher_id, minutes) in new_load {
         let teacher = store.find_teacher(teacher_id).expect("checked above");
-        let total = teacher_rules::assigned_minutes(store.schedule(), teacher_id) + minutes;
+        let total = teacher_rules::assigned_minutes(store.lessons_of_teacher(teacher_id), teacher_id) + minutes;
         if total > teacher.max_weekly_hours() * 60 {
             return Err(format!(
                 "Weekly hour limit: {} would need {}h {}m but the limit is {} hours.",
@@ -244,7 +244,7 @@ impl Search<'_> {
 
         for (day, start, end) in self.candidate_times(work, block) {
             for &room in &block.rooms {
-                if classroom_rules::check_classroom_free(work.schedule(), room, day, start, end).is_err() {
+                if classroom_rules::check_classroom_free(work.lessons_in_room_on(room, day), room, day, start, end).is_err() {
                     continue;
                 }
                 self.attempts += 1;
@@ -284,35 +284,34 @@ impl Search<'_> {
     /// free and the teacher is available, best first
     fn candidate_times(&self, work: &DataStore, block: &Block) -> Vec<(Weekday, Time, Time)> {
         let course = work.find_course(block.course_id).expect("checked");
+        let blocks = work.availability_of(block.teacher_id);
         let mut found = Vec::new();
 
         for &day in &self.options.days {
+            // only the lessons that can clash: the teacher's and the
+            // students' lessons that day, straight from the store's index
+            let teacher_lessons = work.lessons_of_teacher_on(block.teacher_id, day);
+            let group_lessons =
+                work.lessons_of_group_on(course.department_id(), course.class_year(), course.program_id(), day);
             // how busy the students already are that day, to spread the week
-            let group_minutes: u32 = course_rules::entries_of_group(work.schedule(), course)
-            .iter()
-            .filter(|e| e.day() == day)
-            .map(|e| e.length_in_minutes())
-            .sum();
+            let group_minutes: u32 = group_lessons.clone().map(|e| e.length_in_minutes()).sum();
+            let course_already_that_day = work.lessons_of_course(block.course_id).any(|e| e.day() == day);
             let mut start = self.options.day_start;
             while let Some(end) = start.add_minutes(block.minutes) {
                 if end > self.options.day_end {
                     break;
                 }
-                let free = teacher_rules::check_teacher_free(work.schedule(), block.teacher_id, day, start, end).is_ok()
-                    && course_rules::check_student_group_free(work.schedule(), course, day, start, end).is_ok()
-                    && availability_rules::check_teacher_available(work.availability(), block.teacher_id, day, start, end).is_ok();
+                let free = teacher_rules::check_teacher_free(teacher_lessons.clone(), block.teacher_id, day, start, end).is_ok()
+                    && course_rules::check_student_group_free(group_lessons.clone(), course, day, start, end).is_ok()
+                    && availability_rules::check_teacher_available(blocks.iter().copied(), block.teacher_id, day, start, end).is_ok();
                 if free {
                     let preferred = availability_rules::preferred_minutes(
-                        work.availability(),
+                        blocks.iter().copied(),
                         block.teacher_id,
                         day,
                         start,
                         end,
                     );
-                    let course_already_that_day = work
-                        .schedule()
-                        .iter()
-                        .any(|e| e.course_id() == block.course_id && e.day() == day);
                     found.push((preferred, course_already_that_day, group_minutes, day, start, end));
                 }
                 match start.add_minutes(self.options.step_minutes) {

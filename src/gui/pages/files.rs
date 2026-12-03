@@ -7,11 +7,14 @@
 // the window is closed and the passwords asked at login are the saved ones.
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "sqlite")]
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 
 use crate::app::sample_data;
 use crate::export;
+use crate::import::{self, Kind, Mode};
 use crate::gui::app::{App, Status};
 use crate::gui::i18n::{lang, pick, t};
 use crate::gui::{settings, widgets};
@@ -19,6 +22,8 @@ use crate::model::Permission;
 use crate::repository::DataStore;
 use crate::service::schedule_service;
 use crate::storage;
+#[cfg(feature = "sqlite")]
+use crate::storage::sqlite::shared::{Saved, Session};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
@@ -61,6 +66,14 @@ pub struct State {
     /// How long the change history was at the last save: every change adds a
     /// line to it, so a longer history means something is not saved yet
     saved_len: usize,
+    pub import: ImportState,
+    /// For a SQLite file: the link that saves only the changed rows and
+    /// notices other windows' saves (storage/sqlite/shared.rs)
+    #[cfg(feature = "sqlite")]
+    session: Option<Session>,
+    /// When the file was last checked for other people's saves
+    #[cfg(feature = "sqlite")]
+    last_check: Option<Instant>,
 }
 
 impl Default for State {
@@ -73,6 +86,11 @@ impl Default for State {
             last_html: None,
             current: None,
             saved_len: 0,
+            import: ImportState::default(),
+            #[cfg(feature = "sqlite")]
+            session: None,
+            #[cfg(feature = "sqlite")]
+            last_check: None,
         }
     }
 }
@@ -97,7 +115,7 @@ pub fn open_at_start() -> (DataStore, State, Status) {
     });
     if let Some((format, path)) = remembered {
         state.set_path(format, &path);
-        match load(format, &path) {
+        match open(&mut state, format, &path) {
             Ok(store) => {
                 state.current = Some((format, path.clone()));
                 state.saved_len = store.history().len();
@@ -132,7 +150,7 @@ pub fn open_at_start() -> (DataStore, State, Status) {
     };
     if let Some((format, path)) = default_location() {
         state.set_path(format, &path);
-        match save_to(&store, format, &path) {
+        match write_all(&mut state, &store, format, &path) {
             Ok(()) => {
                 remember(format, &path);
                 state.current = Some((format, path.clone()));
@@ -173,7 +191,33 @@ pub fn autosave(app: &mut App) {
         return;
     }
     app.files.saved_len = len;
-    if let Err(problem) = save_to(&app.store, format, &path) {
+    let result = match format {
+        Format::CsvFolder => storage::save(&app.store, Path::new(&path)),
+        #[cfg(feature = "sqlite")]
+        Format::Sqlite => match app.files.session.as_mut() {
+            Some(session) => match session.save(&app.store) {
+                Ok(Saved::Merged { store, notes }) => {
+                    take_new_data(app, *store);
+                    if notes.is_empty() {
+                        app.ok(t(
+                            "Başka bir kullanıcının aynı anda kaydettiği değişiklikler sizinkilerle birleştirildi.",
+                            "Changes another user saved at the same time were combined with yours.",
+                        ));
+                    } else {
+                        app.error(pick(
+                            format!("Başka bir kullanıcı aynı anda kaydetti. {}", notes.join(" ")),
+                            format!("Another user saved at the same time. {}", notes.join(" ")),
+                        ));
+                    }
+                    Ok(())
+                }
+                Ok(_) => Ok(()),
+                Err(problem) => Err(problem),
+            },
+            None => storage::sqlite::save(&app.store, Path::new(&path)),
+        },
+    };
+    if let Err(problem) = result {
         app.error(pick(
             format!("Otomatik kayıt başarısız: {problem}"),
             format!("Automatic save failed: {problem}"),
@@ -182,6 +226,12 @@ pub fn autosave(app: &mut App) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| page(app, ui));
+}
+
+fn page(app: &mut App, ui: &mut Ui) {
     widgets::heading(ui, t("Kaydet / Yükle / Dışa aktar", "Save / Load / Export"));
     let can_save = app.can(Permission::SaveData);
     let can_load = app.can(Permission::LoadData);
@@ -209,7 +259,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         section(
             ui,
             t("SQLite veritabanı", "SQLite database"),
-            t("Tüm veriler tek bir .db dosyasında.", "All the data in one .db file."),
+            t(
+                "Tüm veriler tek bir .db dosyasında. Birden fazla kişi aynı dosyayı (ör. paylaşılan bir ağ klasöründe) açabilir: yalnızca değişen kayıtlar yazılır, diğer pencereler birkaç saniye içinde güncellenir ve aynı anda yapılan değişiklikler birleştirilir.",
+                "All the data in one .db file. Several people can open the same file (for example in a shared network folder): only the changed records are written, other windows update within a few seconds, and changes made at the same time are combined.",
+            ),
         );
         let mut action = None;
         ui.horizontal(|ui| {
@@ -266,6 +319,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             "Only an administrator can load, because it replaces all the data.",
         ));
     }
+    ui.add_space(12.0);
+
+    import_section(app, ui);
     ui.add_space(12.0);
 
     section(
@@ -350,7 +406,7 @@ fn save(app: &mut App, format: Format, path: String) {
     let name = app.user().username().to_string();
     // logged first, so the saved history includes the save itself
     app.store.log(&name, &format!("saved the data to {path}"));
-    let result = save_to(&app.store, format, &path);
+    let result = write_all(&mut app.files, &app.store, format, &path);
     if result.is_ok() {
         remember(format, &path);
         app.files.current = Some((format, path.clone()));
@@ -359,21 +415,107 @@ fn save(app: &mut App, format: Format, path: String) {
     app.report(result, &pick(format!("Kaydedildi: {path}"), format!("Saved: {path}")));
 }
 
-fn save_to(store: &DataStore, format: Format, path: &str) -> Result<(), String> {
+#[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+/// Writes all the data to a (new) place. A SQLite file then gets a session,
+/// so later changes are saved row by row; a CSV folder is rewritten each time.
+fn write_all(state: &mut State, store: &DataStore, format: Format, path: &str) -> Result<(), String> {
     match format {
-        Format::CsvFolder => storage::save(store, Path::new(path)),
+        Format::CsvFolder => {
+            storage::save(store, Path::new(path))?;
+            #[cfg(feature = "sqlite")]
+            {
+                state.session = None;
+            }
+        }
         #[cfg(feature = "sqlite")]
-        Format::Sqlite => storage::sqlite::save(store, Path::new(path)),
+        Format::Sqlite => state.session = Some(Session::create(Path::new(path), store)?),
+    }
+    Ok(())
+}
+
+/// Reads the data from a place; a SQLite file gets a session as above
+#[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+fn open(state: &mut State, format: Format, path: &str) -> Result<DataStore, String> {
+    match format {
+        Format::CsvFolder => {
+            let store = storage::load(Path::new(path))?;
+            #[cfg(feature = "sqlite")]
+            {
+                state.session = None;
+            }
+            Ok(store)
+        }
+        #[cfg(feature = "sqlite")]
+        Format::Sqlite => {
+            let (session, store) = Session::open(Path::new(path))?;
+            state.session = Some(session);
+            Ok(store)
+        }
     }
 }
 
-fn load(format: Format, path: &str) -> Result<DataStore, String> {
-    match format {
-        Format::CsvFolder => storage::load(Path::new(path)),
-        #[cfg(feature = "sqlite")]
-        Format::Sqlite => storage::sqlite::load(Path::new(path)),
+#[cfg(feature = "sqlite")]
+/// The data changed under the window (someone else saved): show the new
+/// data, keeping the user logged in if they still exist
+fn take_new_data(app: &mut App, store: DataStore) {
+    app.store = store;
+    app.files.saved_len = app.store.history().len();
+    let Some(name) = app.user.as_ref().map(|u| u.username().to_string()) else {
+        return;
+    };
+    match app.store.find_user(&name) {
+        Some(user) => app.user = Some(user.clone()),
+        None => {
+            app.log_out();
+            app.error(pick(
+                format!("{name} kullanıcısı başka bir kullanıcı tarafından silindi."),
+                format!("The user {name} was removed by another user."),
+            ));
+        }
     }
 }
+
+/// Called before every frame: with a SQLite file, looks every few seconds
+/// whether someone else saved it, and if so shows their data. When this
+/// window has a change not saved yet, the save merges instead (autosave).
+#[cfg(feature = "sqlite")]
+pub fn sync(app: &mut App, ctx: &egui::Context) {
+    const EVERY: Duration = Duration::from_secs(3);
+    let Some(session) = &app.files.session else {
+        return;
+    };
+    // wake up even when nobody moves the mouse
+    ctx.request_repaint_after(EVERY);
+    if app.files.last_check.is_some_and(|at| at.elapsed() < EVERY)
+        || app.store.history().len() != app.files.saved_len
+    {
+        return;
+    }
+    app.files.last_check = Some(Instant::now());
+    // a file that can't be reached now (a network folder) is tried again
+    // at the next check; saving reports real problems
+    if !session.remote_changed().unwrap_or(false) {
+        return;
+    }
+    let reloaded = app.files.session.as_mut().map(Session::reload);
+    match reloaded {
+        Some(Ok(store)) => {
+            take_new_data(app, store);
+            if app.user.is_some() {
+                app.ok(t(
+                    "Başka bir kullanıcı verileri değiştirdi; ekran güncellendi.",
+                    "Another user changed the data; the window was updated.",
+                ));
+            }
+        }
+        Some(Err(problem)) => app.error(problem),
+        None => {}
+    }
+}
+
+/// Without SQLite there is no shared file to watch
+#[cfg(not(feature = "sqlite"))]
+pub fn sync(_app: &mut App, _ctx: &egui::Context) {}
 
 /// Opened again at the next start
 fn remember(format: Format, path: &str) {
@@ -416,7 +558,7 @@ pub fn confirm_load_window(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    match load(format, &path) {
+    match open(&mut app.files, format, &path) {
         Ok(mut loaded) => {
             let name = app.user().username().to_string();
             loaded.log(&name, &format!("loaded the data from {path}"));
@@ -463,4 +605,159 @@ fn open_in_browser(path: &Path) {
     let _ = std::process::Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+/// What the import section remembers between frames
+pub struct ImportState {
+    kind: Kind,
+    path: String,
+    /// Take the right rows even when others have problems
+    skip_bad_rows: bool,
+    /// The last check or import, shown under the buttons
+    report: Option<import::Report>,
+}
+
+impl Default for ImportState {
+    fn default() -> ImportState {
+        ImportState {
+            kind: Kind::Teachers,
+            path: String::new(),
+            skip_bad_rows: false,
+            report: None,
+        }
+    }
+}
+
+/// Bulk import from CSV: choose the kind and the file, check it, add it
+fn import_section(app: &mut App, ui: &mut Ui) {
+    section(
+        ui,
+        t("Toplu içe aktar (CSV)", "Bulk import (CSV)"),
+        t(
+            "Excel'de \"CSV\" olarak kaydedilmiş bir dosyadan çok sayıda kayıt ekler. Sütunlar herhangi bir sırada olabilir; bölüm, fakülte ve program kodlarıyla belirtilir. Önce şablonu kaydedip doldurun.",
+            "Adds many records from a file saved as \"CSV\" in Excel. The columns may come in any order; departments, faculties and programs are named by their codes. Save the template first and fill it in.",
+        ),
+    );
+    let can = app.can(Permission::ManageRecords);
+    let state = &mut app.files.import;
+    let mut action = None;
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("import_kind")
+            .selected_text(state.kind.label(lang()))
+            .show_ui(ui, |ui| {
+                for kind in Kind::ALL {
+                    if ui.selectable_value(&mut state.kind, kind, kind.label(lang())).changed() {
+                        state.report = None;
+                    }
+                }
+            });
+        if ui.button(t("📄 Şablonu kaydet…", "📄 Save template…")).clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("CSV", &["csv"])
+                .set_file_name(format!("{}.csv", state.kind.name()))
+                .save_file()
+        {
+            action = Some(ImportAction::Template(path));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut state.path).desired_width(420.0));
+        if ui.button(t("Dosya seç…", "Choose file…")).clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv", "txt"]).pick_file()
+        {
+            state.path = path.display().to_string();
+            state.report = None;
+        }
+    });
+    ui.checkbox(
+        &mut state.skip_bad_rows,
+        t(
+            "Hatalı satırları atla, doğru olanları ekle",
+            "Skip the rows with problems and add the others",
+        ),
+    );
+    ui.horizontal(|ui| {
+        let has_file = !state.path.trim().is_empty();
+        if ui.add_enabled(has_file, egui::Button::new(t("🔍 Kontrol et", "🔍 Check"))).clicked() {
+            action = Some(ImportAction::Run(Mode::CheckOnly));
+        }
+        let mode = if state.skip_bad_rows { Mode::SkipBadRows } else { Mode::AllOrNothing };
+        if ui
+            .add_enabled(can && has_file, egui::Button::new(t("📥 İçe aktar", "📥 Import")))
+            .clicked()
+        {
+            action = Some(ImportAction::Run(mode));
+        }
+    });
+    if !can {
+        ui.weak(t(
+            "İçe aktarma kayıt yönetme yetkisi gerektirir.",
+            "Importing needs the right to manage records.",
+        ));
+    }
+
+    match action {
+        Some(ImportAction::Template(path)) => {
+            let kind = app.files.import.kind;
+            let result = export::write_file(&path, &import::template(kind));
+            app.report(
+                result,
+                &pick(format!("Şablon yazıldı: {}", path.display()), format!("Template written: {}", path.display())),
+            );
+        }
+        Some(ImportAction::Run(mode)) => run_import(app, mode),
+        None => {}
+    }
+
+    if let Some(report) = &app.files.import.report {
+        let color = if report.problems.is_empty() {
+            egui::Color32::from_rgb(46, 150, 92)
+        } else {
+            egui::Color32::from_rgb(214, 140, 40)
+        };
+        ui.colored_label(color, report.summary(lang()));
+        if !report.problems.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("import_problems")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for problem in &report.problems {
+                        ui.label(pick(
+                            format!("Satır {}: {}", problem.line, problem.message),
+                            format!("Line {}: {}", problem.line, problem.message),
+                        ));
+                    }
+                });
+        }
+    }
+}
+
+enum ImportAction {
+    Template(PathBuf),
+    Run(Mode),
+}
+
+fn run_import(app: &mut App, mode: Mode) {
+    let (kind, path) = (app.files.import.kind, app.files.import.path.trim().to_string());
+    let result = import::read_file(Path::new(&path))
+        .and_then(|text| import::import(&mut app.store, kind, &text, mode));
+    match result {
+        Ok(report) => {
+            if report.applied {
+                let name = app.user().username().to_string();
+                app.store
+                    .log(&name, &format!("imported {} {} from {path}", report.added, kind.name()));
+            }
+            if report.problems.is_empty() {
+                app.ok(report.summary(lang()));
+            } else {
+                app.error(report.summary(lang()));
+            }
+            app.files.import.report = Some(report);
+        }
+        Err(problem) => {
+            app.files.import.report = None;
+            app.error(problem);
+        }
+    }
 }

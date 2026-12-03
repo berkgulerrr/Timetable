@@ -9,17 +9,17 @@ use crate::model::{Course, ScheduleEntry, Time, Weekday, check_time_range};
 /// The lessons the students of this course may also attend: the same
 /// department and year, in the same program or for the whole department.
 /// A new Vec of references.
-pub fn entries_of_group<'a>(schedule: &'a [ScheduleEntry], course: &Course) -> Vec<&'a ScheduleEntry> {
+pub fn entries_of_group<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, course: &Course) -> Vec<&'a ScheduleEntry> {
     schedule
-        .iter()
+        .into_iter()
         .filter(|e| e.shares_students_with(course.department_id(), course.class_year(), course.program_id()))
         .collect()
 }
 
 /// The lessons of one course, as a new Vec of references
-pub fn entries_of_course(schedule: &[ScheduleEntry], course_id: u32) -> Vec<&ScheduleEntry> {
+pub fn entries_of_course<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, course_id: u32) -> Vec<&'a ScheduleEntry> {
     schedule
-        .iter()
+        .into_iter()
         .filter(|e| e.course_id() == course_id)
         .collect()
 }
@@ -33,8 +33,8 @@ pub fn check_course_exists(courses: &[Course], course_id: u32) -> Result<(), Str
 }
 
 /// Err if the students of that department and class year already have a lesson then
-pub fn check_student_group_free(
-    schedule: &[ScheduleEntry],
+pub fn check_student_group_free<'a>(
+    schedule: impl IntoIterator<Item = &'a ScheduleEntry>,
     course: &Course,
     day: Weekday,
     start: Time,
@@ -57,7 +57,7 @@ pub fn check_student_group_free(
 }
 
 /// How many minutes of this course are already on the timetable
-pub fn assigned_minutes(schedule: &[ScheduleEntry], course_id: u32) -> u32 {
+pub fn assigned_minutes<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, course_id: u32) -> u32 {
     entries_of_course(schedule, course_id)
         .iter()
         .map(|e| e.length_in_minutes())
@@ -65,9 +65,9 @@ pub fn assigned_minutes(schedule: &[ScheduleEntry], course_id: u32) -> u32 {
 }
 
 /// Err if the course would be given more hours a week than it should be
-pub fn check_weekly_hours(
+pub fn check_weekly_hours<'a>(
     course: &Course,
-    schedule: &[ScheduleEntry],
+    schedule: impl IntoIterator<Item = &'a ScheduleEntry>,
     start: Time,
     end: Time,
 ) -> Result<(), String> {

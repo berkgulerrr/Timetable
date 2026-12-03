@@ -1,6 +1,8 @@
 // The engine of the program. It puts a lesson on the timetable only when the
 // teacher, the classroom and the student group checks all pass.
 
+use std::collections::{BTreeSet, HashMap};
+
 use super::{availability_rules, classroom_rules, course_rules, teacher_rules};
 use crate::model::{ScheduleEntry, Time, Weekday, check_time_range};
 use crate::repository::DataStore;
@@ -10,6 +12,10 @@ use crate::repository::DataStore;
 /// The new lesson gets `store.next_schedule_entry_id()` as its id.
 /// The department and the class year are taken from the course, so they can
 /// never disagree with it.
+///
+/// Each check only looks at the lessons that can matter (the teacher's, the
+/// room's and the students' lessons that day), which the store's index hands
+/// over directly, so this stays fast with tens of thousands of lessons.
 pub fn add_entry(
     store: &mut DataStore,
     course_id: u32,
@@ -25,32 +31,28 @@ pub fn add_entry(
         .find_course(course_id)
         .ok_or_else(|| format!("Course with the id [{course_id}] was not found."))?;
 
-    teacher_rules::validate_teacher_for_assignment(
-        store.teachers(),
-        store.schedule(),
-        teacher_id,
-        day,
-        start,
-        end,
-    )?;
-    availability_rules::check_teacher_available(store.availability(), teacher_id, day, start, end)?;
-    classroom_rules::validate_classroom_for_assignment(
-        store.classrooms(),
-        store.schedule(),
-        classroom_id,
-        course,
-        day,
-        start,
-        end,
-    )?;
-    course_rules::validate_course_for_assignment(
-        store.courses(),
-        store.schedule(),
-        course_id,
-        day,
-        start,
-        end,
-    )?;
+    // the teacher
+    let teacher = store
+        .find_teacher(teacher_id)
+        .ok_or_else(|| format!("Teacher with the id [{teacher_id}] was not found."))?;
+    teacher_rules::check_teacher_free(store.lessons_of_teacher_on(teacher_id, day), teacher_id, day, start, end)?;
+    teacher_rules::check_max_weekly_hours(teacher, store.lessons_of_teacher(teacher_id), start, end)?;
+    availability_rules::check_teacher_available(store.availability_of(teacher_id), teacher_id, day, start, end)?;
+
+    // the classroom
+    let classroom = store
+        .find_classroom(classroom_id)
+        .ok_or_else(|| format!("Classroom with the id [{classroom_id}] was not found."))?;
+    classroom_rules::check_classroom_free(store.lessons_in_room_on(classroom_id, day), classroom_id, day, start, end)?;
+    classroom_rules::check_capacity(classroom, course)?;
+    classroom_rules::check_room_type(classroom, course)?;
+    classroom_rules::check_projector(classroom, course)?;
+    classroom_rules::check_equipment(classroom, course)?;
+
+    // the students and the course's weekly hours
+    let group = store.lessons_of_group_on(course.department_id(), course.class_year(), course.program_id(), day);
+    course_rules::check_student_group_free(group, course, day, start, end)?;
+    course_rules::check_weekly_hours(course, store.lessons_of_course(course_id), start, end)?;
 
     // BORROW CHECKER NOTE:
     // `course` is a borrow *into* `store`. While it is alive, `store` can't be
@@ -154,7 +156,7 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
     // (possible only through a loaded file, add_entry refuses it)
     for e in &entries {
         if let Err(problem) = availability_rules::check_teacher_available(
-            store.availability(),
+            store.availability_of(e.teacher_id()),
             e.teacher_id(),
             e.day(),
             e.start_time(),
@@ -164,11 +166,35 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
         }
     }
 
-    for (i, a) in entries.iter().enumerate() {
-        for b in &entries[i + 1..] {
-            if !b.clashes_with(a.day(), a.start_time(), a.end_time()) {
-                continue;
+    // Only lessons with the same teacher, room or students on the same day
+    // can clash, so instead of comparing every lesson with every other one,
+    // the lessons are put in those groups and compared inside each group.
+    // A pair is (place of a, place of b) in the sorted list, so the report
+    // keeps the order of the sorted timetable.
+    let mut groups: HashMap<(u8, u32, u32, Weekday), Vec<usize>> = HashMap::new();
+    for (place, e) in entries.iter().enumerate() {
+        groups.entry((0, e.teacher_id(), 0, e.day())).or_default().push(place);
+        groups.entry((1, e.classroom_id(), 0, e.day())).or_default().push(place);
+        groups
+            .entry((2, e.department_id(), e.class_year(), e.day()))
+            .or_default()
+            .push(place);
+    }
+    let mut pairs = BTreeSet::new();
+    for places in groups.values() {
+        for (k, &i) in places.iter().enumerate() {
+            for &j in &places[k + 1..] {
+                let (a, b) = (entries[i], entries[j]);
+                if b.clashes_with(a.day(), a.start_time(), a.end_time()) {
+                    pairs.insert((i.min(j), i.max(j)));
+                }
             }
+        }
+    }
+
+    for (i, j) in pairs {
+        let (a, b) = (entries[i], entries[j]);
+        {
             if a.teacher_id() == b.teacher_id() {
                 problems.push(format!(
                     "Teacher conflict between entries [{}] and [{}].",

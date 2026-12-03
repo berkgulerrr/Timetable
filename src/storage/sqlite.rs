@@ -13,7 +13,9 @@
 use std::path::Path;
 
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OpenFlags, params_from_iter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params_from_iter};
+
+pub mod shared;
 
 use super::{RowSource, TABLES, TABLES_ADDED_LATER, Table, build, pad_old_row, required_columns};
 use crate::repository::DataStore;
@@ -24,7 +26,9 @@ use crate::repository::DataStore;
 ///   2: users.password_hash added
 ///   3: faculties and programs added, departments.faculty_id and
 ///      courses.program_id added
-const SCHEMA_VERSION: i64 = 3;
+///   4: the meta table, with a revision number that every save raises, so
+///      windows sharing one file notice each other's changes (shared.rs)
+const SCHEMA_VERSION: i64 = 4;
 
 /// What turns a file of an older version into the current one, by version.
 /// They run after SCHEMA, which has already created any table that was
@@ -132,6 +136,11 @@ CREATE TABLE IF NOT EXISTS pending (
     end_time     TEXT,
     entry_id     INTEGER
 );
+-- 'revision': raised by every save (see shared.rs)
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history (
     seq       INTEGER PRIMARY KEY,
     timestamp INTEGER NOT NULL,
@@ -202,40 +211,9 @@ fn db_error(path: &Path) -> impl Fn(rusqlite::Error) -> String + '_ {
 /// The old content of the file is replaced in one transaction.
 pub fn save(store: &DataStore, path: &Path) -> Result<(), String> {
     let err = db_error(path);
-    let mut db = Connection::open(path).map_err(&err)?;
-    db.pragma_update(None, "foreign_keys", true).map_err(&err)?;
-
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(&err)?;
-    if version == 0 {
-        // a brand new file, or someone else's database we must not wipe
-        let tables: i64 = db
-            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |row| row.get(0))
-            .map_err(&err)?;
-        if tables > 0 {
-            return Err(format!(
-                "{} is a SQLite database of another program; choose another file.",
-                path.display()
-            ));
-        }
-    } else if !(1..=SCHEMA_VERSION).contains(&version) {
-        return Err(format!(
-            "{} was written by a newer version of this program (schema {version}).",
-            path.display()
-        ));
-    }
-
+    let (mut db, version) = open_for_writing(path)?;
     let tx = db.transaction().map_err(&err)?;
-    tx.execute_batch(SCHEMA).map_err(&err)?;
-    // an older file is upgraded in the same transaction as the save
-    for (from, sql) in UPGRADES {
-        if version != 0 && version <= from {
-            tx.execute_batch(sql).map_err(&err)?;
-        }
-    }
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-        .map_err(&err)?;
+    prepare(&tx, version, path)?;
     // children before parents, so no foreign key is ever left dangling
     for table in TABLES.iter().rev() {
         tx.execute(&format!("DELETE FROM {}", table.name), [])
@@ -261,17 +239,114 @@ pub fn save(store: &DataStore, path: &Path) -> Result<(), String> {
                 .map_err(|e| format!("Database {}, {} table: {e}", path.display(), table.name))?;
         }
     }
+    bump_revision(&tx).map_err(&err)?;
     tx.commit().map_err(&err)
+}
+
+/// Opens the file to write to it, after checking it is one of ours (or new)
+/// and not from a newer version. Gives back the schema version found, 0 for
+/// a new file.
+fn open_for_writing(path: &Path) -> Result<(Connection, i64), String> {
+    let err = db_error(path);
+    let db = Connection::open(path).map_err(&err)?;
+    db.pragma_update(None, "foreign_keys", true).map_err(&err)?;
+    // another window may be saving the same file: wait for it instead of failing
+    db.busy_timeout(std::time::Duration::from_secs(10)).map_err(&err)?;
+
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(&err)?;
+    if version == 0 {
+        // a brand new file, or someone else's database we must not wipe
+        let tables: i64 = db
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |row| row.get(0))
+            .map_err(&err)?;
+        if tables > 0 {
+            return Err(format!(
+                "{} is a SQLite database of another program; choose another file.",
+                path.display()
+            ));
+        }
+    } else if !(1..=SCHEMA_VERSION).contains(&version) {
+        return Err(format!(
+            "{} was written by a newer version of this program (schema {version}).",
+            path.display()
+        ));
+    }
+
+    Ok((db, version))
+}
+
+/// Brings a file of any older version (or a new one) up to SCHEMA_VERSION,
+/// inside the caller's transaction, so a failed save leaves it as it was
+fn prepare(tx: &Transaction, version: i64, path: &Path) -> Result<(), String> {
+    let err = db_error(path);
+    tx.execute_batch(SCHEMA).map_err(&err)?;
+    for (from, sql) in UPGRADES {
+        if version != 0 && version <= from {
+            tx.execute_batch(sql).map_err(&err)?;
+        }
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(&err)
+}
+
+/// The number every save raises; 0 for a file from before version 4
+fn revision(db: &Connection) -> rusqlite::Result<i64> {
+    let has_meta: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_meta == 0 {
+        return Ok(0);
+    }
+    let value: Option<i64> = db
+        .query_row("SELECT value FROM meta WHERE key = 'revision'", [], |row| row.get(0))
+        .optional()?;
+    Ok(value.unwrap_or(0))
+}
+
+/// Raises the revision by one and gives back the new number
+fn bump_revision(tx: &Transaction) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('revision', 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [],
+    )?;
+    revision(tx)
 }
 
 /// Reads a database written by `save` into a new DataStore.
 /// The file is opened read-only, so loading can never change it.
 pub fn load(path: &Path) -> Result<DataStore, String> {
+    let mut db = open_for_reading(path)?;
+    read(&mut db, path).map(|(store, _)| store)
+}
+
+fn open_for_reading(path: &Path) -> Result<Connection, String> {
     if !path.is_file() {
         return Err(format!("Database {} was not found.", path.display()));
     }
     let err = db_error(path);
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(&err)?;
+    db.busy_timeout(std::time::Duration::from_secs(10)).map_err(&err)?;
+    Ok(db)
+}
+
+/// The data and its revision, read in one transaction so they belong
+/// together even when another window saves at the same moment
+fn read(db: &mut Connection, path: &Path) -> Result<(DataStore, i64), String> {
+    let err = db_error(path);
+    let tx = db.transaction().map_err(&err)?;
+    let result = read_in(&tx, path);
+    tx.finish().map_err(&err)?;
+    result
+}
+
+/// Like `read`, inside a transaction the caller already holds
+fn read_in(db: &Connection, path: &Path) -> Result<(DataStore, i64), String> {
+    let err = db_error(path);
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(&err)?;
@@ -282,7 +357,8 @@ pub fn load(path: &Path) -> Result<DataStore, String> {
             path.display()
         ));
     }
-    build(&mut Database { db: &db, path })
+    let store = build(&mut Database { db, path })?;
+    Ok((store, revision(db).map_err(&err)?))
 }
 
 struct Database<'a> {

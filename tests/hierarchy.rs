@@ -316,7 +316,7 @@ mod sqlite {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert!(version >= 3, "upgraded to version {version}");
         let again = load(&db.0).unwrap();
         assert_eq!(again.find_department(1).unwrap().faculty_id(), Some(1));
         assert_eq!(again.find_course(1).unwrap().program_id(), Some(1));

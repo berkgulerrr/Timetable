@@ -1,11 +1,14 @@
 // The console menus for availability, the automatic timetable, approvals,
-// history, saving and loading, export and users (menu items 9-17).
+// history, saving and loading, export, users, faculties and bulk import
+// (menu items 9-18).
 // Like menu.rs, nothing here decides a rule; it asks, calls a service, prints.
 
 use std::path::Path;
 
 use super::menu::{allowed, ask_filtered, print_all, print_schedule, report, report_logged};
 use crate::export;
+use crate::import::{self, Kind, Mode};
+use crate::lang::Lang;
 use crate::model::{Availability, Faculty, Permission, Program, User};
 use crate::repository::DataStore;
 use crate::service::{auth, hierarchy};
@@ -455,4 +458,78 @@ fn print_faculty_split(store: &DataStore, teacher_id: u32) {
         println!("  {:<6} {}h {}m{visiting}", code(faculty), minutes / 60, minutes % 60);
     }
     println!("  Weekly limit: {} hours, counted over every faculty.", teacher.max_weekly_hours());
+}
+
+// ------------------------------------------------------------ bulk import
+
+pub fn import_menu(store: &mut DataStore, user: &User) {
+    println!();
+    println!("--- TOPLU ICE AKTARMA (CSV) ---");
+    println!("[1] Fakulteler   [2] Bolumler   [3] Programlar");
+    println!("[4] Ogretim elemanlari   [5] Derslikler   [6] Dersler");
+    println!("[7] Bos sablon dosyalarini yaz   [0] Geri");
+    let choice = read_number_in("Choice:", 0u32, 7);
+    if choice == 0 || !allowed(user, Permission::ManageRecords) {
+        return;
+    }
+    if choice == 7 {
+        let dir = read_text_or("Folder for the templates", "sablonlar");
+        let result = std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Could not create {dir}: {e}"))
+            .and_then(|()| {
+                Kind::ALL.iter().try_for_each(|kind| {
+                    let path = Path::new(&dir).join(format!("{}.csv", kind.name()));
+                    export::write_file(&path, &import::template(*kind))
+                })
+            });
+        report(result, &format!("Wrote one template per kind of record into {dir}."));
+        return;
+    }
+
+    let kind = Kind::ALL[choice as usize - 1];
+    let path = read_text("CSV file:");
+    let text = match import::read_file(Path::new(&path)) {
+        Ok(text) => text,
+        Err(problem) => return println!("Error: {problem}"),
+    };
+    // check first, then ask
+    let check = match import::import(store, kind, &text, Mode::CheckOnly) {
+        Ok(check) => check,
+        Err(problem) => return println!("Error: {problem}"),
+    };
+    print_import_report(&check);
+    if check.added == 0 {
+        return;
+    }
+    let mode = if check.problems.is_empty() {
+        if !read_yes_no(&format!("Add these {} record(s)?", check.added)) {
+            return;
+        }
+        Mode::AllOrNothing
+    } else {
+        if !read_yes_no(&format!("Skip the rows with problems and add the other {}?", check.added)) {
+            return;
+        }
+        Mode::SkipBadRows
+    };
+    match import::import(store, kind, &text, mode) {
+        Ok(done) => {
+            println!("{}", done.summary(Lang::En));
+            if done.applied {
+                store.log(user.username(), &format!("imported {} {} from {path}", done.added, kind.name()));
+            }
+        }
+        Err(problem) => println!("Error: {problem}"),
+    }
+}
+
+fn print_import_report(report: &import::Report) {
+    println!("{}", report.summary(Lang::En));
+    const SHOWN: usize = 30;
+    for problem in report.problems.iter().take(SHOWN) {
+        println!("  line {}: {}", problem.line, problem.message);
+    }
+    if report.problems.len() > SHOWN {
+        println!("  ... and {} more", report.problems.len() - SHOWN);
+    }
 }

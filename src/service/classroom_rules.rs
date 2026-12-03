@@ -6,9 +6,9 @@ use crate::model::{
 };
 
 /// The lessons given in one classroom, as a new Vec of references
-pub fn entries_of(schedule: &[ScheduleEntry], classroom_id: u32) -> Vec<&ScheduleEntry> {
+pub fn entries_of<'a>(schedule: impl IntoIterator<Item = &'a ScheduleEntry>, classroom_id: u32) -> Vec<&'a ScheduleEntry> {
     schedule
-        .iter()
+        .into_iter()
         .filter(|e| e.classroom_id() == classroom_id)
         .collect()
 }
@@ -24,8 +24,8 @@ pub fn check_classroom_exists(classrooms: &[Classroom], classroom_id: u32) -> Re
 }
 
 /// Err if the room is already used at that time
-pub fn check_classroom_free(
-    schedule: &[ScheduleEntry],
+pub fn check_classroom_free<'a>(
+    schedule: impl IntoIterator<Item = &'a ScheduleEntry>,
     classroom_id: u32,
     day: Weekday,
     start: Time,
