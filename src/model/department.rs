@@ -1,4 +1,4 @@
-// A department of the faculty.
+// A department, optionally inside a faculty.
 
 use std::fmt;
 
@@ -11,6 +11,8 @@ pub struct Department {
     id: u32,
     code: String,
     name: String,
+    /// None for a department not placed in a faculty yet
+    faculty_id: Option<u32>,
 }
 
 impl Department {
@@ -24,7 +26,25 @@ impl Department {
             id,
             code: non_blank(code, "Department code cannot be null or empty.")?,
             name: non_blank(name, "Department name cannot be null or empty.")?,
+            faculty_id: None,
         })
+    }
+
+    /// Places the department in a faculty, builder style:
+    /// `Department::new(1, "CENG", "Computer Engineering")?.in_faculty(Some(2))`.
+    /// Whether that faculty exists is checked by the DataStore.
+    pub fn in_faculty(mut self, faculty_id: Option<u32>) -> Department {
+        self.set_faculty_id(faculty_id);
+        self
+    }
+
+    pub fn faculty_id(&self) -> Option<u32> {
+        self.faculty_id
+    }
+
+    /// 0 counts as "no faculty"
+    pub fn set_faculty_id(&mut self, faculty_id: Option<u32>) {
+        self.faculty_id = faculty_id.filter(|id| *id > 0);
     }
 
     // Getters. Rust style drops the `get` prefix: `id()` not `get_id()`.

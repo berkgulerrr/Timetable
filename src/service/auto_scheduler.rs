@@ -288,11 +288,7 @@ impl Search<'_> {
 
         for &day in &self.options.days {
             // how busy the students already are that day, to spread the week
-            let group_minutes: u32 = course_rules::entries_of_group(
-                work.schedule(),
-                course.department_id(),
-                course.class_year(),
-            )
+            let group_minutes: u32 = course_rules::entries_of_group(work.schedule(), course)
             .iter()
             .filter(|e| e.day() == day)
             .map(|e| e.length_in_minutes())

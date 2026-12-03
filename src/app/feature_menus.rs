@@ -1,14 +1,14 @@
 // The console menus for availability, the automatic timetable, approvals,
-// history, saving and loading, export and users (menu items 9-16).
+// history, saving and loading, export and users (menu items 9-17).
 // Like menu.rs, nothing here decides a rule; it asks, calls a service, prints.
 
 use std::path::Path;
 
 use super::menu::{allowed, ask_filtered, print_all, print_schedule, report, report_logged};
 use crate::export;
-use crate::model::{Availability, Permission, User};
+use crate::model::{Availability, Faculty, Permission, Program, User};
 use crate::repository::DataStore;
-use crate::service::auth;
+use crate::service::{auth, hierarchy};
 use crate::service::auto_scheduler::{self, Options, Request};
 use crate::service::workflow;
 use crate::storage;
@@ -355,4 +355,104 @@ pub fn user_menu(store: &mut DataStore, user: &User) {
             _ => break,
         }
     }
+}
+
+// ------------------------------------------------- faculties and programs
+
+pub fn hierarchy_menu(store: &mut DataStore, user: &User) {
+    loop {
+        println!();
+        println!("--- FAKULTE VE PROGRAM ISLEMLERI ---");
+        println!("[1] Fakulte ekle        [2] Fakulte sil        [3] Bolumu fakulteye yerlestir");
+        println!("[4] Program ekle        [5] Program sil        [6] Dersi programa yerlestir");
+        println!("[7] Hiyerarsiyi listele [8] Ogretim elemani fakulte dagilimi   [0] Geri");
+        let choice = read_number_in("Choice:", 0u32, 8);
+        if (1..=6).contains(&choice) && !allowed(user, Permission::ManageRecords) {
+            continue;
+        }
+        match choice {
+            1 => {
+                let id = store.next_faculty_id();
+                let code = read_text("Faculty code:");
+                let name = read_text("Faculty name:");
+                let result = Faculty::new(id, &code, &name).and_then(|f| store.add_faculty(f));
+                report_logged(store, user, result, "Faculty added.", &format!("added faculty [{id}] {code}"));
+            }
+            2 => {
+                let id: u32 = read_number("Faculty id:");
+                let result = store.remove_faculty(id);
+                report_logged(store, user, result, "Faculty removed.", &format!("removed faculty [{id}]"));
+            }
+            3 => {
+                let department: u32 = read_number("Department id:");
+                let faculty = read_optional_number("Faculty id");
+                let result = store.set_department_faculty(department, faculty);
+                report_logged(store, user, result, "Department moved.", &format!("moved department [{department}] to faculty {faculty:?}"));
+            }
+            4 => {
+                let id = store.next_program_id();
+                let department: u32 = read_number("Department id:");
+                let code = read_text("Program code:");
+                let name = read_text("Program name:");
+                let result = Program::new(id, department, &code, &name).and_then(|p| store.add_program(p));
+                report_logged(store, user, result, "Program added.", &format!("added program [{id}] {code}"));
+            }
+            5 => {
+                let id: u32 = read_number("Program id:");
+                let result = store.remove_program(id);
+                report_logged(store, user, result, "Program removed.", &format!("removed program [{id}]"));
+            }
+            6 => {
+                let course: u32 = read_number("Course id:");
+                let program = read_optional_number("Program id (empty: whole department)");
+                let result = store.set_course_program(course, program);
+                report_logged(store, user, result, "Course moved.", &format!("moved course [{course}] to program {program:?}"));
+            }
+            7 => print_hierarchy(store),
+            8 => {
+                let teacher: u32 = read_number("Teacher id:");
+                print_faculty_split(store, teacher);
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Faculty -> department -> program as an indented list
+fn print_hierarchy(store: &DataStore) {
+    let print_department = |d: &crate::model::Department| {
+        println!("    {} - {}", d.code(), d.name());
+        for p in store.programs_of(d.id()) {
+            println!("        {} - {}", p.code(), p.name());
+        }
+    };
+    for f in store.faculties() {
+        println!("  {f}");
+        store.departments().iter().filter(|d| d.faculty_id() == Some(f.id())).for_each(print_department);
+    }
+    let loose: Vec<_> = store.departments().iter().filter(|d| d.faculty_id().is_none()).collect();
+    if !loose.is_empty() {
+        println!("  (no faculty)");
+        loose.into_iter().for_each(print_department);
+    }
+}
+
+/// A teacher's hours per faculty, so lessons outside the home faculty show
+fn print_faculty_split(store: &DataStore, teacher_id: u32) {
+    let Some(teacher) = store.find_teacher(teacher_id) else {
+        println!("Not found.");
+        return;
+    };
+    let code = |faculty: Option<u32>| faculty.and_then(|f| store.find_faculty(f)).map_or("-", |f| f.code());
+    let home = hierarchy::home_faculty(store, teacher_id);
+    println!("{} (home faculty: {})", teacher.full_name(), code(home));
+    let split = hierarchy::minutes_by_faculty(store, teacher_id);
+    if split.is_empty() {
+        println!("  No lessons on the timetable.");
+    }
+    for (faculty, minutes) in split {
+        let visiting = if faculty.is_some() && faculty != home { "  (visiting)" } else { "" };
+        println!("  {:<6} {}h {}m{visiting}", code(faculty), minutes / 60, minutes % 60);
+    }
+    println!("  Weekly limit: {} hours, counted over every faculty.", teacher.max_weekly_hours());
 }

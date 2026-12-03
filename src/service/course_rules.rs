@@ -1,19 +1,18 @@
 // Rules that can reject a lesson because of the course or the student group.
 // A student group is one department and one class year together, for example
-// Yazilim Muhendisligi 2. sinif. Those students can't be in two lessons at once.
+// Yazilim Muhendisligi 2. sinif, narrowed to one program when the course
+// belongs to one. Those students can't be in two lessons at once.
 
 use super::course_service;
 use crate::model::{Course, ScheduleEntry, Time, Weekday, check_time_range};
 
-/// The lessons of one student group, as a new Vec of references
-pub fn entries_of_group(
-    schedule: &[ScheduleEntry],
-    department_id: u32,
-    class_year: u32,
-) -> Vec<&ScheduleEntry> {
+/// The lessons the students of this course may also attend: the same
+/// department and year, in the same program or for the whole department.
+/// A new Vec of references.
+pub fn entries_of_group<'a>(schedule: &'a [ScheduleEntry], course: &Course) -> Vec<&'a ScheduleEntry> {
     schedule
         .iter()
-        .filter(|e| e.department_id() == department_id && e.class_year() == class_year)
+        .filter(|e| e.shares_students_with(course.department_id(), course.class_year(), course.program_id()))
         .collect()
 }
 
@@ -42,7 +41,7 @@ pub fn check_student_group_free(
     end: Time,
 ) -> Result<(), String> {
     check_time_range(start, end)?;
-    for e in entries_of_group(schedule, course.department_id(), course.class_year()) {
+    for e in entries_of_group(schedule, course) {
         if e.clashes_with(day, start, end) {
             return Err(format!(
                 "Student group conflict: department [{}] year [{}] already has a lesson on {day} between {} and {} (schedule entry [{}]).",

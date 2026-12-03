@@ -13,6 +13,8 @@ pub struct ScheduleEntry {
     classroom_id: u32,
     department_id: u32,
     class_year: u32,
+    /// The course's program, None when the course is for the whole department
+    program_id: Option<u32>,
     day: Weekday,
     start_time: Time,
     end_time: Time,
@@ -55,10 +57,31 @@ impl ScheduleEntry {
             classroom_id,
             department_id,
             class_year,
+            program_id: None,
             day,
             start_time,
             end_time,
         })
+    }
+
+    /// Sets the program of the course, builder style
+    pub fn for_program(mut self, program_id: Option<u32>) -> ScheduleEntry {
+        self.program_id = program_id.filter(|id| *id > 0);
+        self
+    }
+
+    pub fn program_id(&self) -> Option<u32> {
+        self.program_id
+    }
+
+    /// True when this lesson's students and the given group can be the same
+    /// people: the same department and year, and the same program, or one of
+    /// the two is for the whole department.
+    /// This is the only place the student group rule is written.
+    pub fn shares_students_with(&self, department_id: u32, class_year: u32, program_id: Option<u32>) -> bool {
+        self.department_id == department_id
+            && self.class_year == class_year
+            && (self.program_id.is_none() || program_id.is_none() || self.program_id == program_id)
     }
 
     // Getters only: a lesson is replaced, never changed in place

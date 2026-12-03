@@ -59,6 +59,7 @@ pub fn add_entry(
     // stop using `course`, and only then call the `&mut` methods on `store`.
     let department_id = course.department_id();
     let class_year = course.class_year();
+    let program_id = course.program_id();
 
     let entry = ScheduleEntry::new(
         store.next_schedule_entry_id(),
@@ -70,7 +71,8 @@ pub fn add_entry(
         day,
         start,
         end,
-    )?;
+    )?
+    .for_program(program_id);
     store.add_schedule_entry(entry);
     Ok(())
 }
@@ -181,7 +183,7 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
                     b.id()
                 ));
             }
-            if a.department_id() == b.department_id() && a.class_year() == b.class_year() {
+            if a.shares_students_with(b.department_id(), b.class_year(), b.program_id()) {
                 problems.push(format!(
                     "Student group conflict between entries [{}] and [{}].",
                     a.id(),

@@ -1,4 +1,5 @@
-// A lesson that belongs to one department and one class year.
+// A lesson that belongs to one department and one class year, and
+// optionally to one program of that department.
 
 use std::fmt;
 
@@ -18,6 +19,8 @@ pub struct Course {
     projector_required: bool,
     /// What the room must have besides a projector
     required_equipment: Vec<Equipment>,
+    /// None: the course is for every program of the department
+    program_id: Option<u32>,
 }
 
 impl Course {
@@ -62,7 +65,25 @@ impl Course {
             required_room_type,
             projector_required,
             required_equipment: Vec::new(),
+            program_id: None,
         })
+    }
+
+    /// Puts the course in one program of its department, builder style.
+    /// Whether the program exists and is in that department is checked by
+    /// the DataStore.
+    pub fn in_program(mut self, program_id: Option<u32>) -> Course {
+        self.set_program_id(program_id);
+        self
+    }
+
+    pub fn program_id(&self) -> Option<u32> {
+        self.program_id
+    }
+
+    /// 0 counts as "no program"
+    pub fn set_program_id(&mut self, program_id: Option<u32>) {
+        self.program_id = program_id.filter(|id| *id > 0);
     }
 
     /// Adds the required equipment, builder style:

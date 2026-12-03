@@ -1,6 +1,6 @@
 // Saving to and loading from a SQLite database.
 //
-// The same nine tables as the CSV folder (storage::TABLES), in one SQLite
+// The same eleven tables as the CSV folder (storage::TABLES), in one SQLite
 // file. The database also guards the data on its own: primary keys, unique
 // codes, foreign keys between the tables and CHECKs on the fixed names.
 //
@@ -15,21 +15,34 @@ use std::path::Path;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
 
-use super::{RowSource, TABLES, Table, build, pad_old_row, required_columns};
+use super::{RowSource, TABLES, TABLES_ADDED_LATER, Table, build, pad_old_row, required_columns};
 use crate::repository::DataStore;
 
 /// Stored in `PRAGMA user_version`, so a later version of the program can
 /// recognise and upgrade older files.
 ///   1: the first version
 ///   2: users.password_hash added
-const SCHEMA_VERSION: i64 = 2;
+///   3: faculties and programs added, departments.faculty_id and
+///      courses.program_id added
+const SCHEMA_VERSION: i64 = 3;
 
-/// What turns a file of an older version into the current one, by version
-const UPGRADES: [(i64, &str); 1] = [(
-    1,
-    "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';",
-)];
+/// What turns a file of an older version into the current one, by version.
+/// They run after SCHEMA, which has already created any table that was
+/// missing (so a new column may refer to a new table).
+const UPGRADES: [(i64, &str); 2] = [
+    (
+        1,
+        "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';",
+    ),
+    (
+        2,
+        "ALTER TABLE departments ADD COLUMN faculty_id INTEGER REFERENCES faculties (id);
+         ALTER TABLE courses ADD COLUMN program_id INTEGER REFERENCES programs (id);",
+    ),
+];
 
+// An index on a column added by an upgrade must not go here: SCHEMA runs
+// before the upgrades, when an old table doesn't have that column yet.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
@@ -37,10 +50,23 @@ CREATE TABLE IF NOT EXISTS users (
     -- an Argon2 hash; '' while the user has no password yet
     password_hash TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS departments (
+CREATE TABLE IF NOT EXISTS faculties (
     id   INTEGER PRIMARY KEY CHECK (id >= 1),
     code TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS departments (
+    id   INTEGER PRIMARY KEY CHECK (id >= 1),
+    code TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    -- NULL for a department not in a faculty
+    faculty_id INTEGER REFERENCES faculties (id)
+);
+CREATE TABLE IF NOT EXISTS programs (
+    id            INTEGER PRIMARY KEY CHECK (id >= 1),
+    department_id INTEGER NOT NULL REFERENCES departments (id),
+    code          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS teachers (
     id               INTEGER PRIMARY KEY CHECK (id >= 1),
@@ -68,7 +94,9 @@ CREATE TABLE IF NOT EXISTS courses (
     weekly_hours       INTEGER NOT NULL,
     required_room_type TEXT NOT NULL CHECK (required_room_type IN ('CLASSROOM', 'LABORATORY', 'COMPUTER_LAB')),
     projector_required INTEGER NOT NULL CHECK (projector_required IN (0, 1)),
-    required_equipment TEXT NOT NULL
+    required_equipment TEXT NOT NULL,
+    -- NULL for a course of the whole department
+    program_id         INTEGER REFERENCES programs (id)
 );
 CREATE TABLE IF NOT EXISTS availability (
     id         INTEGER PRIMARY KEY CHECK (id >= 1),
@@ -199,13 +227,13 @@ pub fn save(store: &DataStore, path: &Path) -> Result<(), String> {
     }
 
     let tx = db.transaction().map_err(&err)?;
+    tx.execute_batch(SCHEMA).map_err(&err)?;
     // an older file is upgraded in the same transaction as the save
     for (from, sql) in UPGRADES {
         if version != 0 && version <= from {
             tx.execute_batch(sql).map_err(&err)?;
         }
     }
-    tx.execute_batch(SCHEMA).map_err(&err)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(&err)?;
     // children before parents, so no foreign key is ever left dangling
@@ -276,6 +304,10 @@ impl RowSource for Database<'_> {
         let mut names = info.query([]).map_err(err)?;
         while let Some(row) = names.next().map_err(err)? {
             existing.push(row.get::<_, String>(0).map_err(err)?);
+        }
+        // a table this file is too old to have
+        if existing.is_empty() && TABLES_ADDED_LATER.contains(&table.name) {
+            return Ok(Vec::new());
         }
         let columns: Vec<&str> = table
             .columns

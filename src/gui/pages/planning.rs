@@ -9,6 +9,7 @@ use crate::gui::app::{App, Page};
 use crate::gui::widgets::{self, Tr};
 use crate::model::{Availability, AvailabilityKind, Permission, Weekday};
 use crate::service::auto_scheduler::{self, Options, Request};
+use crate::service::hierarchy;
 
 pub struct State {
     // availability form
@@ -198,7 +199,7 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
 
     egui::Grid::new("auto_courses").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-        for title in [t("Ders", "Course"), t("Eksik", "Missing"), t("Öğretim elemanı", "Teacher")] {
+        for title in [t("Ders", "Course"), t("Eksik", "Missing"), t("Öğretim elemanı", "Teacher"), ""] {
             ui.label(RichText::new(title).strong());
         }
         ui.end_row();
@@ -207,6 +208,19 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
             ui.label(widgets::hours_text(*minutes));
             let choice = state.assignments.entry(*course_id).or_insert(None);
             widgets::id_combo(ui, &format!("auto_{course_id}"), choice, &teachers, Some(t("— atla —", "— skip —")));
+            match *choice {
+                Some(teacher) if hierarchy::is_visiting(&app.store, teacher, *course_id) => {
+                    let home = widgets::faculty_code(&app.store, hierarchy::home_faculty(&app.store, teacher));
+                    ui.label(RichText::new(pick(format!("misafir ({home})"), format!("visiting ({home})"))).weak())
+                        .on_hover_text(t(
+                            "Başka bir fakülteden. Haftalık saat sınırı tüm fakültelerdeki dersleri sayar.",
+                            "From another faculty. The weekly hour limit counts lessons in every faculty.",
+                        ));
+                }
+                _ => {
+                    ui.label("");
+                }
+            }
             ui.end_row();
         }
     });

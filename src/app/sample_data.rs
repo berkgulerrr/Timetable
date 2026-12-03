@@ -1,9 +1,11 @@
 // Example records so the menu has something to work with as soon as it opens.
-// Two departments, five teachers, seven classrooms and eight courses.
+// Two faculties, three departments, two programs, six teachers, seven
+// classrooms and nine courses. The mathematics teacher belongs to the Faculty
+// of Science and can be given engineering courses as a visiting teacher.
 
 use crate::model::{
-    Availability, AvailabilityKind, Classroom, Course, Department, Equipment, Role, RoomType,
-    Teacher, Time, User, Weekday,
+    Availability, AvailabilityKind, Classroom, Course, Department, Equipment, Faculty, Program, Role,
+    RoomType, Teacher, Time, User, Weekday,
 };
 use crate::repository::DataStore;
 
@@ -13,7 +15,9 @@ use crate::repository::DataStore;
 /// If the sample data were ever wrong, the program would stop right here with
 /// a clear message instead of silently starting with missing records.
 pub fn load(store: &mut DataStore) {
+    load_faculties(store);
     load_departments(store);
+    load_programs(store);
     load_teachers(store);
     load_classrooms(store);
     load_courses(store);
@@ -22,8 +26,10 @@ pub fn load(store: &mut DataStore) {
     store.log("system", "loaded the sample data");
 
     println!(
-        "Loaded {} departments, {} teachers, {} classrooms, {} courses, {} users and {} availability blocks.",
+        "Loaded {} faculties, {} departments, {} programs, {} teachers, {} classrooms, {} courses, {} users and {} availability blocks.",
+        store.faculties().len(),
         store.departments().len(),
+        store.programs().len(),
         store.teachers().len(),
         store.classrooms().len(),
         store.courses().len(),
@@ -61,15 +67,36 @@ fn load_availability(store: &mut DataStore) {
     }
 }
 
+fn load_faculties(store: &mut DataStore) {
+    for (id, code, name) in [(1, "MUH", "Muhendislik Fakultesi"), (2, "FEN", "Fen Fakultesi")] {
+        let faculty = Faculty::new(id, code, name).expect("sample faculty is valid");
+        store.add_faculty(faculty).expect("sample faculty is unique");
+    }
+}
+
 fn load_departments(store: &mut DataStore) {
-    for (id, code, name) in [
-        (1, "YZM", "Yazilim Muhendisligi"),
-        (2, "BLM", "Bilgisayar Muhendisligi"),
+    for (id, code, name, faculty) in [
+        (1, "YZM", "Yazilim Muhendisligi", 1),
+        (2, "BLM", "Bilgisayar Muhendisligi", 1),
+        (3, "MAT", "Matematik", 2),
     ] {
-        let department = Department::new(id, code, name).expect("sample department is valid");
+        let department = Department::new(id, code, name)
+            .expect("sample department is valid")
+            .in_faculty(Some(faculty));
         store
             .add_department(department)
             .expect("sample department is unique");
+    }
+}
+
+/// Computer Engineering is taught in Turkish and in English
+fn load_programs(store: &mut DataStore) {
+    for (id, code, name) in [
+        (1, "BLM-TR", "Bilgisayar Muhendisligi (Turkce)"),
+        (2, "BLM-EN", "Computer Engineering (English)"),
+    ] {
+        let program = Program::new(id, 2, code, name).expect("sample program is valid");
+        store.add_program(program).expect("sample program is unique");
     }
 }
 
@@ -80,6 +107,7 @@ fn load_teachers(store: &mut DataStore) {
         (3, 1, "Mert Demir", 12),
         (4, 2, "Zeynep Sahin", 18),
         (5, 2, "Burak Aydin", 10),
+        (6, 3, "Selin Arslan", 14), // Faculty of Science
     ] {
         let teacher =
             Teacher::new(id, department_id, name, hours).expect("sample teacher is valid");
@@ -237,4 +265,10 @@ fn load_courses(store: &mut DataStore) {
         };
         store.add_course(course).expect("sample course is unique");
     }
+
+    // Only for the English program, so its students are a group of their own
+    let english = Course::new(9, "BLM203E", "Technical Writing", 2, 2, 24, 3, R::Classroom, true)
+        .expect("sample course is valid")
+        .in_program(Some(2));
+    store.add_course(english).expect("sample course is unique");
 }

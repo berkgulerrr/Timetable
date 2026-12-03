@@ -6,7 +6,7 @@
 // read it, `&mut store` to change it.
 //
 // A user logs in first, every menu item checks the user's role, and every
-// change is written to the change history. Menu items 9-16 live in
+// change is written to the change history. Menu items 9-17 live in
 // feature_menus.rs.
 
 use std::fmt::Display;
@@ -36,7 +36,7 @@ pub fn run() {
 
     loop {
         print_main_menu(&user);
-        match read_number_in("Choice:", 0u32, 16) {
+        match read_number_in("Choice:", 0u32, 17) {
             1 => department_menu(&mut store, &user),
             2 => teacher_menu(&mut store, &user),
             3 => course_menu(&mut store, &user),
@@ -60,6 +60,7 @@ pub fn run() {
             14 => feature_menus::export_menu(&store),
             15 => feature_menus::user_menu(&mut store, &user),
             16 => user = login(&mut store),
+            17 => feature_menus::hierarchy_menu(&mut store, &user),
             // `match` must cover every value. 0 is "exit", and `_` covers the
             // rest, which read_number_in already made impossible.
             _ => {
@@ -118,6 +119,7 @@ fn print_main_menu(user: &User) {
     println!("[14] Disa aktar (Excel / PDF)");
     println!("[15] Kullanici islemleri");
     println!("[16] Kullanici degistir");
+    println!("[17] Fakulte ve program islemleri");
     println!("[0] Cikis");
 }
 

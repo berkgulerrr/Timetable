@@ -77,6 +77,14 @@ pub fn hours_text(minutes: u32) -> String {
 /// (id, text) pairs for a drop-down list
 pub type Items = Vec<(u32, String)>;
 
+pub fn faculties(store: &DataStore) -> Items {
+    store
+        .faculties()
+        .iter()
+        .map(|f| (f.id(), format!("{} - {}", f.code(), f.name())))
+        .collect()
+}
+
 pub fn departments(store: &DataStore) -> Items {
     store
         .departments()
@@ -85,11 +93,32 @@ pub fn departments(store: &DataStore) -> Items {
         .collect()
 }
 
+/// The programs of one department
+pub fn programs_of(store: &DataStore, department_id: u32) -> Items {
+    store
+        .programs_of(department_id)
+        .into_iter()
+        .map(|p| (p.id(), format!("{} - {}", p.code(), p.name())))
+        .collect()
+}
+
+/// The code of a faculty, "-" for none
+pub fn faculty_code(store: &DataStore, faculty_id: Option<u32>) -> String {
+    faculty_id
+        .and_then(|id| store.find_faculty(id))
+        .map_or_else(|| "-".to_string(), |f| f.code().to_string())
+}
+
+/// Each teacher with their home department, since any teacher can be given
+/// a course of any department: "Selin Arslan (MAT)"
 pub fn teachers(store: &DataStore) -> Items {
     store
         .teachers()
         .iter()
-        .map(|t| (t.id(), t.full_name().to_string()))
+        .map(|t| {
+            let home = store.find_department(t.department_id()).map_or("?", |d| d.code());
+            (t.id(), format!("{} ({home})", t.full_name()))
+        })
         .collect()
 }
 

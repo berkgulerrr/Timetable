@@ -8,7 +8,7 @@ use crate::gui::app::App;
 use crate::gui::widgets::{self, Items, Tr};
 use crate::model::{ChangeRequest, Permission, ScheduleEntry, Weekday};
 use crate::repository::DataStore;
-use crate::service::schedule_service;
+use crate::service::{hierarchy, schedule_service};
 use crate::service::workflow::{self, Outcome};
 
 pub struct State {
@@ -37,9 +37,10 @@ impl Default for State {
     }
 }
 
-/// The four filters; None means "every value". The export uses them too.
+/// The five filters; None means "every value". The export uses them too.
 #[derive(Default, Clone)]
 pub struct Filter {
+    pub faculty: Option<u32>,
     pub department: Option<u32>,
     pub teacher: Option<u32>,
     pub classroom: Option<u32>,
@@ -48,18 +49,23 @@ pub struct Filter {
 
 impl Filter {
     pub fn apply<'a>(&self, store: &'a DataStore) -> Vec<&'a ScheduleEntry> {
-        schedule_service::filter(store, self.department, self.teacher, self.classroom, self.day)
+        let mut entries = schedule_service::filter(store, self.department, self.teacher, self.classroom, self.day);
+        if let Some(faculty) = self.faculty {
+            entries.retain(|e| hierarchy::entry_in_faculty(store, e.department_id(), faculty));
+        }
+        entries
     }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let faculties = widgets::faculties(&app.store);
     let departments = widgets::departments(&app.store);
     let teachers = widgets::teachers(&app.store);
     let classrooms = widgets::classrooms(&app.store);
     let courses = widgets::courses(&app.store);
 
     widgets::heading(ui, t("Ders programı", "Timetable"));
-    filters(app, ui, &departments, &teachers, &classrooms);
+    filters(app, ui, &faculties, &departments, &teachers, &classrooms);
     ui.separator();
 
     if app.can(Permission::ChangeScheduleDirectly) || app.can(Permission::RequestScheduleChange) {
@@ -91,9 +97,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn filters(app: &mut App, ui: &mut Ui, departments: &Items, teachers: &Items, classrooms: &Items) {
+fn filters(app: &mut App, ui: &mut Ui, faculties: &Items, departments: &Items, teachers: &Items, classrooms: &Items) {
     let filter = &mut app.timetable.filter;
     ui.horizontal_wrapped(|ui| {
+        if !faculties.is_empty() {
+            ui.label(t("Fakülte", "Faculty"));
+            widgets::id_combo(ui, "f_faculty", &mut filter.faculty, faculties, Some(widgets::all()));
+        }
         ui.label(t("Bölüm", "Department"));
         widgets::id_combo(ui, "f_dept", &mut filter.department, departments, Some(widgets::all()));
         ui.label(t("Öğretim elemanı", "Teacher"));
@@ -142,6 +152,9 @@ fn add_form(app: &mut App, ui: &mut Ui, courses: &Items, teachers: &Items, class
                 };
                 submit_clicked = ui.button(text).clicked();
             });
+            if let (Some(course), Some(teacher)) = (form.course, form.teacher) {
+                visiting_note(ui, &app.store, teacher, course);
+            }
             if !direct {
                 ui.weak(t(
                     "Düzenleyici olarak değişiklikleriniz hemen denetlenir, sonra bir yöneticinin onayını bekler.",
@@ -155,6 +168,29 @@ fn add_form(app: &mut App, ui: &mut Ui, courses: &Items, teachers: &Items, class
             Ok(request) => submit(app, request, t("Ders programa eklendi.", "Lesson added to the timetable.")),
             Err(problem) => app.error(problem),
         }
+    }
+}
+
+/// A line under the form when the teacher comes from another faculty or
+/// department. It is allowed; the note only makes it visible.
+pub fn visiting_note(ui: &mut Ui, store: &DataStore, teacher_id: u32, course_id: u32) {
+    let home = store
+        .find_teacher(teacher_id)
+        .and_then(|t| store.find_department(t.department_id()))
+        .map_or("?", |d| d.code());
+    if hierarchy::is_visiting(store, teacher_id, course_id) {
+        let faculty = hierarchy::home_faculty(store, teacher_id)
+            .and_then(|f| store.find_faculty(f))
+            .map_or("?", |f| f.code());
+        ui.weak(pick(
+            format!("ℹ Misafir öğretim elemanı: başka bir fakülteden ({faculty} / {home}). Haftalık saat sınırı tüm fakültelerdeki dersleri sayar."),
+            format!("ℹ Visiting teacher from another faculty ({faculty} / {home}). The weekly hour limit counts lessons in every faculty."),
+        ));
+    } else if hierarchy::is_outside_department(store, teacher_id, course_id) {
+        ui.weak(pick(
+            format!("ℹ Öğretim elemanı başka bir bölümden ({home})."),
+            format!("ℹ The teacher is from another department ({home})."),
+        ));
     }
 }
 

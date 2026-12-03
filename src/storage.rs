@@ -1,6 +1,6 @@
 // Saving and loading.
 //
-// Saving turns the DataStore into nine tables of text rows; loading turns rows
+// Saving turns the DataStore into eleven tables of text rows; loading turns rows
 // back into records. Two places can hold those tables:
 //   - a folder of CSV files (`save` / `load`, this file)
 //   - a SQLite database file (`sqlite::save` / `sqlite::load`, sqlite.rs)
@@ -15,8 +15,8 @@ use std::str::FromStr;
 
 use crate::csv;
 use crate::model::{
-    Availability, AvailabilityKind, ChangeRequest, Classroom, Course, Department, Equipment,
-    PendingChange, Role, RoomType, ScheduleEntry, Teacher, Time, User, Weekday,
+    Availability, AvailabilityKind, ChangeRequest, Classroom, Course, Department, Equipment, Faculty,
+    PendingChange, Program, Role, RoomType, ScheduleEntry, Teacher, Time, User, Weekday,
 };
 use crate::repository::DataStore;
 
@@ -35,7 +35,7 @@ pub(crate) struct Table {
 /// In loading order: a table only refers to tables above it.
 /// (Availability goes before the timetable, so a lesson inside unavailable
 /// hours shows up in the conflict report instead of stopping the load.)
-pub(crate) const TABLES: [Table; 9] = [
+pub(crate) const TABLES: [Table; 11] = [
     Table {
         name: "users",
         // password_hash was added later: files without it load with no
@@ -59,16 +59,58 @@ pub(crate) const TABLES: [Table; 9] = [
         },
     },
     Table {
-        name: "departments",
+        name: "faculties",
         columns: &["id", "code", "name"],
+        rows: |s| {
+            s.faculties()
+                .iter()
+                .map(|f| vec![f.id().to_string(), f.code().to_string(), f.name().to_string()])
+                .collect()
+        },
+        load_row: |store, row| store.add_faculty(Faculty::new(num(&row[0], "id")?, &row[1], &row[2])?),
+    },
+    Table {
+        name: "departments",
+        // faculty_id was added later and may be empty: not in a faculty
+        columns: &["id", "code", "name", "faculty_id"],
         rows: |s| {
             s.departments()
                 .iter()
-                .map(|d| vec![d.id().to_string(), d.code().to_string(), d.name().to_string()])
+                .map(|d| {
+                    vec![
+                        d.id().to_string(),
+                        d.code().to_string(),
+                        d.name().to_string(),
+                        optional(d.faculty_id()),
+                    ]
+                })
                 .collect()
         },
         load_row: |store, row| {
-            store.add_department(Department::new(num(&row[0], "id")?, &row[1], &row[2])?)
+            let department = Department::new(num(&row[0], "id")?, &row[1], &row[2])?
+                .in_faculty(optional_num(&row[3], "faculty_id")?);
+            store.add_department(department)
+        },
+    },
+    Table {
+        name: "programs",
+        columns: &["id", "department_id", "code", "name"],
+        rows: |s| {
+            s.programs()
+                .iter()
+                .map(|p| {
+                    vec![
+                        p.id().to_string(),
+                        p.department_id().to_string(),
+                        p.code().to_string(),
+                        p.name().to_string(),
+                    ]
+                })
+                .collect()
+        },
+        load_row: |store, row| {
+            let program = Program::new(num(&row[0], "id")?, num(&row[1], "department_id")?, &row[2], &row[3])?;
+            store.add_program(program)
         },
     },
     Table {
@@ -153,6 +195,8 @@ pub(crate) const TABLES: [Table; 9] = [
             "required_room_type",
             "projector_required",
             "required_equipment",
+            // added later; empty for a course of the whole department
+            "program_id",
         ],
         rows: |s| {
             s.courses()
@@ -169,6 +213,7 @@ pub(crate) const TABLES: [Table; 9] = [
                         c.required_room_type().name().to_string(),
                         c.projector_required().to_string(),
                         Equipment::names(c.required_equipment()),
+                        optional(c.program_id()),
                     ]
                 })
                 .collect()
@@ -185,7 +230,8 @@ pub(crate) const TABLES: [Table; 9] = [
                 room_type(&row[7])?,
                 flag(&row[8], "projector_required")?,
             )?
-            .with_required_equipment(&equipment(&row[9])?);
+            .with_required_equipment(&equipment(&row[9])?)
+            .in_program(optional_num(&row[10], "program_id")?);
             store.add_course(course)
         },
     },
@@ -366,7 +412,8 @@ fn load_entry(store: &mut DataStore, row: &[String]) -> Result<(), String> {
         day(&row[4])?,
         time(&row[5])?,
         time(&row[6])?,
-    )?;
+    )?
+    .for_program(course.program_id());
     store.add_schedule_entry(entry);
     Ok(())
 }
@@ -379,7 +426,17 @@ pub(crate) trait RowSource {
 
 /// Columns added after the first version, each at the end of its table. A
 /// file saved before has the table without them; they load as empty.
-const ADDED_LATER: [(&str, &str); 1] = [("users", "password_hash")];
+const ADDED_LATER: [(&str, &str); 3] = [
+    ("users", "password_hash"),
+    ("departments", "faculty_id"),
+    ("courses", "program_id"),
+];
+
+/// Whole tables added after the first version. A save from before has none
+/// of them, which loads as "no records of that kind". (CSV needs no list: any
+/// missing file loads that way.)
+#[cfg(feature = "sqlite")]
+pub(crate) const TABLES_ADDED_LATER: [&str; 2] = ["faculties", "programs"];
 
 /// How many columns a saved table must have at least: all but the ones
 /// added later
@@ -485,6 +542,19 @@ fn num<T: FromStr>(text: &str, field: &str) -> Result<T, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("{field} [{text}] is not a valid number"))
+}
+
+/// An empty field is None
+fn optional_num(text: &str, field: &str) -> Result<Option<u32>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    num(text, field).map(Some)
+}
+
+/// None is saved as an empty field
+fn optional(value: Option<u32>) -> String {
+    value.map_or_else(String::new, |v| v.to_string())
 }
 
 fn flag(text: &str, field: &str) -> Result<bool, String> {

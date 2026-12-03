@@ -4,8 +4,8 @@
 // can't change the lists; every change goes through a method that checks it.
 
 use crate::model::{
-    Availability, AvailabilityKind, ChangeRecord, ChangeRequest, Classroom, Course, Department, PendingChange, Role,
-    ScheduleEntry, Teacher, User, now_unix,
+    Availability, AvailabilityKind, ChangeRecord, ChangeRequest, Classroom, Course, Department, Faculty, PendingChange,
+    Program, Role, ScheduleEntry, Teacher, User, now_unix,
 };
 use crate::service::{classroom_service, course_service, department_service, teacher_service};
 
@@ -14,7 +14,9 @@ use crate::service::{classroom_service, course_service, department_service, teac
 // workflow try changes on a copy and keep the copy only if everything worked.
 #[derive(Debug, Default, Clone)]
 pub struct DataStore {
+    faculties: Vec<Faculty>,
     departments: Vec<Department>,
+    programs: Vec<Program>,
     teachers: Vec<Teacher>,
     courses: Vec<Course>,
     classrooms: Vec<Classroom>,
@@ -39,8 +41,16 @@ impl DataStore {
     }
 
     // Read-only views, safe to hand to the menu for printing
+    pub fn faculties(&self) -> &[Faculty] {
+        &self.faculties
+    }
+
     pub fn departments(&self) -> &[Department] {
         &self.departments
+    }
+
+    pub fn programs(&self) -> &[Program] {
+        &self.programs
     }
 
     pub fn teachers(&self) -> &[Teacher] {
@@ -75,16 +85,83 @@ impl DataStore {
         &self.pending
     }
 
+    // -------------------------------------------------------------- faculties
+
+    /// Ids and codes (case does not matter) must be unique
+    pub fn add_faculty(&mut self, faculty: Faculty) -> Result<(), String> {
+        if self.find_faculty(faculty.id()).is_some() {
+            return Err(format!("A faculty with the id [{}] already exists.", faculty.id()));
+        }
+        if let Some(other) = self
+            .faculties
+            .iter()
+            .find(|f| f.code().eq_ignore_ascii_case(faculty.code()))
+        {
+            return Err(format!("A faculty with the code [{}] already exists.", other.code()));
+        }
+        self.faculties.push(faculty);
+        Ok(())
+    }
+
+    /// A faculty can't be deleted while a department is still in it
+    pub fn remove_faculty(&mut self, id: u32) -> Result<(), String> {
+        if self.departments.iter().any(|d| d.faculty_id() == Some(id)) {
+            return Err(format!(
+                "Faculty [{id}] still has departments, move or remove them first."
+            ));
+        }
+        let index = self
+            .faculties
+            .iter()
+            .position(|f| f.id() == id)
+            .ok_or_else(|| format!("Faculty with the id [{id}] was not found."))?;
+        self.faculties.remove(index);
+        Ok(())
+    }
+
+    pub fn find_faculty(&self, id: u32) -> Option<&Faculty> {
+        self.faculties.iter().find(|f| f.id() == id)
+    }
+
     // ------------------------------------------------------------ departments
 
     // `department` is moved in: after this call the caller no longer owns it,
     // the store does.
     pub fn add_department(&mut self, department: Department) -> Result<(), String> {
+        self.check_faculty(department.faculty_id())?;
         department_service::add_department(&mut self.departments, department)
     }
 
-    /// A department can't be deleted while a teacher or a course still uses it
+    /// Moves a department to another faculty, or out of any (None).
+    /// Nothing else depends on it: teachers and courses keep their department.
+    pub fn set_department_faculty(&mut self, department_id: u32, faculty_id: Option<u32>) -> Result<(), String> {
+        self.check_faculty(faculty_id)?;
+        self.departments
+            .iter_mut()
+            .find(|d| d.id() == department_id)
+            .ok_or_else(|| format!("Department with the id [{department_id}] was not found."))?
+            .set_faculty_id(faculty_id);
+        Ok(())
+    }
+
+    /// Err when a faculty is given but doesn't exist
+    fn check_faculty(&self, faculty_id: Option<u32>) -> Result<(), String> {
+        match faculty_id {
+            Some(id) if self.find_faculty(id).is_none() => {
+                Err(format!("Faculty with the id [{id}] was not found."))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A department can't be deleted while a program, a teacher or a course
+    /// still uses it
     pub fn remove_department(&mut self, id: u32) -> Result<(), String> {
+        if self.programs.iter().any(|p| p.department_id() == id) {
+            return Err(format!(
+                "Department [{id}] still has programs, remove them first."
+            ));
+        }
         if self.teachers.iter().any(|t| t.department_id() == id) {
             return Err(format!(
                 "Department [{id}] still has teachers, remove them first."
@@ -100,6 +177,76 @@ impl DataStore {
 
     pub fn find_department(&self, id: u32) -> Option<&Department> {
         department_service::find_department(&self.departments, id)
+    }
+
+    // --------------------------------------------------------------- programs
+
+    /// The department must exist; ids and codes must be unique
+    pub fn add_program(&mut self, program: Program) -> Result<(), String> {
+        if self.find_program(program.id()).is_some() {
+            return Err(format!("A program with the id [{}] already exists.", program.id()));
+        }
+        if let Some(other) = self
+            .programs
+            .iter()
+            .find(|p| p.code().eq_ignore_ascii_case(program.code()))
+        {
+            return Err(format!("A program with the code [{}] already exists.", other.code()));
+        }
+        if self.find_department(program.department_id()).is_none() {
+            return Err(format!(
+                "Department with the id [{}] was not found.",
+                program.department_id()
+            ));
+        }
+        self.programs.push(program);
+        Ok(())
+    }
+
+    /// A program can't be deleted while a course still belongs to it
+    pub fn remove_program(&mut self, id: u32) -> Result<(), String> {
+        if self.courses.iter().any(|c| c.program_id() == Some(id)) {
+            return Err(format!(
+                "Program [{id}] still has courses, move or remove them first."
+            ));
+        }
+        let index = self
+            .programs
+            .iter()
+            .position(|p| p.id() == id)
+            .ok_or_else(|| format!("Program with the id [{id}] was not found."))?;
+        self.programs.remove(index);
+        Ok(())
+    }
+
+    pub fn find_program(&self, id: u32) -> Option<&Program> {
+        self.programs.iter().find(|p| p.id() == id)
+    }
+
+    /// The programs of one department
+    pub fn programs_of(&self, department_id: u32) -> Vec<&Program> {
+        self.programs
+            .iter()
+            .filter(|p| p.department_id() == department_id)
+            .collect()
+    }
+
+    /// Err when a program is given but doesn't exist or is in another department
+    fn check_program(&self, department_id: u32, program_id: Option<u32>) -> Result<(), String> {
+        let Some(id) = program_id else {
+            return Ok(());
+        };
+        let program = self
+            .find_program(id)
+            .ok_or_else(|| format!("Program with the id [{id}] was not found."))?;
+        if program.department_id() != department_id {
+            return Err(format!(
+                "Program [{}] belongs to department [{}], not to department [{department_id}].",
+                program.code(),
+                program.department_id()
+            ));
+        }
+        Ok(())
     }
 
     // --------------------------------------------------------------- teachers
@@ -131,7 +278,50 @@ impl DataStore {
     // ---------------------------------------------------------------- courses
 
     pub fn add_course(&mut self, course: Course) -> Result<(), String> {
+        self.check_program(course.department_id(), course.program_id())?;
         course_service::add_course(&mut self.courses, &self.departments, course)
+    }
+
+    /// Moves a course to another program of its department, or to the whole
+    /// department (None). Its lessons on the timetable move with it, so the
+    /// student groups stay right; a move that would make two lessons of the
+    /// same students overlap is refused.
+    pub fn set_course_program(&mut self, course_id: u32, program_id: Option<u32>) -> Result<(), String> {
+        let course = self
+            .find_course(course_id)
+            .ok_or_else(|| format!("Course with the id [{course_id}] was not found."))?;
+        self.check_program(course.department_id(), program_id)?;
+
+        // the course's lessons as they would be after the move
+        let moved: Vec<ScheduleEntry> = self
+            .schedule
+            .iter()
+            .filter(|e| e.course_id() == course_id)
+            .map(|e| e.clone().for_program(program_id))
+            .collect();
+        for lesson in &moved {
+            if let Some(other) = self.schedule.iter().find(|o| {
+                o.course_id() != course_id
+                    && o.shares_students_with(lesson.department_id(), lesson.class_year(), lesson.program_id())
+                    && o.clashes_with(lesson.day(), lesson.start_time(), lesson.end_time())
+            }) {
+                return Err(format!(
+                    "Student group conflict: after the move, schedule entry [{}] would overlap entry [{}].",
+                    lesson.id(),
+                    other.id()
+                ));
+            }
+        }
+
+        for entry in self.schedule.iter_mut().filter(|e| e.course_id() == course_id) {
+            *entry = entry.clone().for_program(program_id);
+        }
+        self.courses
+            .iter_mut()
+            .find(|c| c.id() == course_id)
+            .expect("found above")
+            .set_program_id(program_id);
+        Ok(())
     }
 
     /// A course can't be deleted while it still has lessons on the timetable
@@ -377,8 +567,16 @@ impl DataStore {
         smallest_free_id(|id| self.find_schedule_entry(id).is_some())
     }
 
+    pub fn next_faculty_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_faculty(id).is_some())
+    }
+
     pub fn next_department_id(&self) -> u32 {
         smallest_free_id(|id| self.find_department(id).is_some())
+    }
+
+    pub fn next_program_id(&self) -> u32 {
+        smallest_free_id(|id| self.find_program(id).is_some())
     }
 
     pub fn next_teacher_id(&self) -> u32 {
