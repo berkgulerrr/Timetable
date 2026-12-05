@@ -348,18 +348,23 @@ fn week_view(
                 let (zone, dropped) = ui.dnd_drop_zone::<Dragged, Action>(frame, |ui| {
                     ui.set_width(width);
                     ui.set_min_height(28.0);
-                    let mut here: Vec<&&ScheduleEntry> = entries
-                        .iter()
-                        .filter(|e| e.day() == day && e.start_time().hour() == hour)
-                        .collect();
-                    here.sort_by_key(|e| (e.start_time(), e.id()));
-                    let mut clicked = Action::Nothing;
-                    for e in here {
-                        if lesson_card(ui, store, e, may_change, clashing.contains(&e.id())) {
-                            clicked = Action::Remove(e.id());
+                    // a grid cell lays things out left to right; the cards go one under the other
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        let mut here: Vec<&&ScheduleEntry> = entries
+                            .iter()
+                            .filter(|e| e.day() == day && e.start_time().hour() == hour)
+                            .collect();
+                        here.sort_by_key(|e| (e.start_time(), e.id()));
+                        let mut clicked = Action::Nothing;
+                        for e in here {
+                            if lesson_card(ui, store, e, may_change, clashing.contains(&e.id())) {
+                                clicked = Action::Remove(e.id());
+                            }
                         }
-                    }
-                    clicked
+                        clicked
+                    })
+                    .inner
                 });
                 if let Action::Remove(id) = zone.inner {
                     action = Action::Remove(id);
