@@ -417,15 +417,22 @@ impl App {
     fn status_bar(&mut self, ui: &mut Ui) {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if let Some(status) = &self.status {
-                    let color = if status.ok {
-                        Color32::from_rgb(46, 150, 92)
-                    } else {
-                        Color32::from_rgb(210, 60, 60)
-                    };
-                    ui.colored_label(color, if status.ok { "●" } else { "▲" });
-                    ui.label(&status.text);
-                }
+                // the version goes in first from the right, so a long message
+                // on the left can never push it out of sight
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(status) = &self.status {
+                            let color = if status.ok {
+                                Color32::from_rgb(46, 150, 92)
+                            } else {
+                                Color32::from_rgb(210, 60, 60)
+                            };
+                            ui.colored_label(color, if status.ok { "●" } else { "▲" });
+                            ui.label(&status.text);
+                        }
+                    });
+                });
             });
         });
     }
