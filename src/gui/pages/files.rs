@@ -25,6 +25,8 @@ use crate::storage;
 #[cfg(feature = "sqlite")]
 use crate::storage::sqlite::shared::{Saved, Session};
 
+mod exports;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
     CsvFolder,
@@ -67,6 +69,7 @@ pub struct State {
     /// line to it, so a longer history means something is not saved yet
     saved_len: usize,
     pub import: ImportState,
+    exports: exports::ExportState,
     /// For a SQLite file: the link that saves only the changed rows and
     /// notices other windows' saves (storage/sqlite/shared.rs)
     #[cfg(feature = "sqlite")]
@@ -87,6 +90,7 @@ impl Default for State {
             current: None,
             saved_len: 0,
             import: ImportState::default(),
+            exports: exports::ExportState::default(),
             #[cfg(feature = "sqlite")]
             session: None,
             #[cfg(feature = "sqlite")]
@@ -324,65 +328,7 @@ fn page(app: &mut App, ui: &mut Ui) {
     import_section(app, ui);
     ui.add_space(12.0);
 
-    section(
-        ui,
-        t("Dışa aktar", "Export"),
-        t(
-            "Ders programı sayfasındaki filtreler uygulanır. PDF için HTML sayfasını açıp yazdırın veya \"PDF olarak kaydet\"i seçin.",
-            "The filters of the timetable page apply. For a PDF, open the HTML page and print it or choose \"Save as PDF\".",
-        ),
-    );
-    let count = app.timetable.filter.apply(&app.store).len();
-    ui.label(pick(
-        format!("{count} ders dışa aktarılacak."),
-        format!("{count} lesson(s) will be exported."),
-    ));
-    ui.horizontal(|ui| {
-        if ui.add_enabled(count > 0, egui::Button::new("📊 Excel (CSV)…")).clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .set_file_name(t("ders_programi.csv", "timetable.csv"))
-                .save_file()
-        {
-            let entries = app.timetable.filter.apply(&app.store);
-            let text = export::schedule_csv_in(&app.store, &entries, lang());
-            let result = export::write_file(&path, &text);
-            app.report(
-                result,
-                &pick(
-                    format!("{count} ders {} dosyasına yazıldı.", path.display()),
-                    format!("Wrote {count} lesson(s) to {}.", path.display()),
-                ),
-            );
-        }
-        if ui
-            .add_enabled(count > 0, egui::Button::new(t("🖨 Yazdırılabilir sayfa / PDF…", "🖨 Printable page / PDF…")))
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("HTML", &["html"])
-                .set_file_name(t("ders_programi.html", "timetable.html"))
-                .save_file()
-        {
-            let entries = app.timetable.filter.apply(&app.store);
-            let text = export::schedule_html_in(&app.store, &entries, t("Ders Programı", "Timetable"), lang());
-            match export::write_file(&path, &text) {
-                Ok(()) => {
-                    open_in_browser(&path);
-                    app.ok(pick(
-                        format!("{} yazıldı ve tarayıcıda açıldı.", path.display()),
-                        format!("Wrote {} and opened it in the browser.", path.display()),
-                    ));
-                    app.files.last_html = Some(path);
-                }
-                Err(problem) => app.error(problem),
-            }
-        }
-        if let Some(path) = app.files.last_html.clone()
-            && ui.button(t("Son sayfayı tekrar aç", "Open the last page again")).clicked()
-        {
-            open_in_browser(&path);
-        }
-    });
+    exports::show(app, ui);
 }
 
 fn section(ui: &mut Ui, title: &str, note: &str) {
@@ -726,6 +672,16 @@ fn import_section(app: &mut App, ui: &mut Ui) {
                             format!("Satır {}: {}", problem.line, problem.message),
                             format!("Line {}: {}", problem.line, problem.message),
                         ));
+                    }
+                });
+        }
+        if !report.warnings.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("import_warnings")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for warning in &report.warnings {
+                        ui.colored_label(egui::Color32::from_rgb(214, 140, 40), format!("⚠ {warning}"));
                     }
                 });
         }

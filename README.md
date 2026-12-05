@@ -33,6 +33,10 @@ by itself.
 - **Bulk import** of faculties, departments, programs, teachers, classrooms
   and courses from CSV files (Excel: Save as CSV), with a report that names
   the line and the reason for every row that can't be taken.
+- **Student numbers from the student information system:** a file with
+  the number of students per course, or the registrations themselves (one
+  row per student and course), updates the courses and lists the lessons
+  whose room has become too small.
 - **Saving:** to a SQLite database or a folder of CSV files. The desktop app
   saves every change automatically, writing only what changed.
 - **Shared database:** several people can work on one `.db` file at once,
@@ -42,7 +46,10 @@ by itself.
 - **University scale:** lookups use indexes, so 10,000 teachers and 20,000
   lessons are built and checked for conflicts in well under a second.
 - **Export:** an Excel-friendly CSV, and a printable HTML week view that you
-  can print or save as PDF from a browser.
+  can print or save as PDF from a browser; one timetable per teacher, room
+  or student group (a booklet with a page each, or a file each); calendar
+  (.ics) files for Google Calendar and Outlook; and a room-utilization
+  report.
 - **Two languages:** the desktop app is in Turkish or English and remembers
   your choice.
 
@@ -94,6 +101,31 @@ or Turkish headers (`department` or `bölüm`), separated by commas,
 semicolons or tabs. Other records are named by their codes (`BLM`), and the
 app chooses the ids. Files from Turkish Excel (Windows-1254) are read too.
 
+**Student numbers.** Choose "Student numbers (student information system)"
+as the kind. A file with `course` and `student_count` columns sets each
+course's number; a file with `course` and `student` columns (an export of
+the registrations, one row per student and course) counts the different
+students of each course. Lessons whose room now has too few seats are listed
+under the report.
+
+**Exports.** The Export part of the same page writes:
+
+- the timetable as filtered on the timetable page, as Excel CSV, a printable
+  page, or a calendar file;
+- one timetable for each teacher, each room or each student group (a
+  department's year, split by program where it has programs): either one
+  printable booklet with a page each, or a folder with an HTML, CSV or
+  calendar file each;
+- the room-utilization report: for every room, the share of the weekday
+  hours 09:00-17:00 it holds lessons and how full it is then, least used
+  first, as a page or as Excel CSV.
+
+A calendar file holds every lesson as a weekly event over the term (enter the
+first day and the number of weeks). Import it in Google Calendar (Settings >
+Import and export) or Outlook; put on a web address, it can be subscribed to.
+Importing a new file for the same term updates the events instead of adding
+them twice.
+
 **Working together on one database.** Put the `.db` file in a folder everyone
 can reach (a network share), and on each computer use Save / Load → SQLite →
 Load on that file. From then on:
@@ -129,8 +161,10 @@ the next step is a database server with the app as its client.
 
 `timetable.exe` has the same features as a numbered text menu. It starts with
 the sample data. Use menu 13 to save to or load from SQLite or a CSV folder,
-menu 14 to export, menu 17 for faculties and programs, and menu 18 for bulk
-import (it can also write the empty templates).
+menu 14 to export (also calendars, a timetable per teacher, room or group,
+and the room-utilization report), menu 17 for faculties and programs, and
+menu 18 for bulk import and student numbers (it can also write the empty
+templates).
 
 ## Building from source
 
@@ -170,8 +204,9 @@ saving only.
 | `src/service/` | the rules: conflicts, availability, automatic timetable, approval workflow, login |
 | `src/storage.rs`, `src/storage/sqlite.rs` | saving and loading as CSV files or SQLite; both use one set of table definitions |
 | `src/storage/sqlite/shared.rs` | one database file shared by several windows: saving only the changed rows, noticing other saves, merging |
-| `src/import.rs` | bulk import from CSV, with templates and a report |
-| `src/export.rs` | Excel CSV and printable HTML |
+| `src/import.rs` | bulk import from CSV, with templates and a report; student numbers |
+| `src/export.rs`, `src/export/calendar.rs` | Excel CSV, printable HTML, a timetable per teacher / room / group, iCalendar, the room report |
+| `src/service/room_usage.rs` | how much each room is used |
 | `src/gui/` | the desktop app |
 | `src/app/` | the console app and the sample data |
 | `tests/` | integration tests |

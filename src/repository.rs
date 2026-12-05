@@ -385,6 +385,41 @@ impl DataStore {
         Ok(())
     }
 
+    /// The course with this code, upper or lower case alike
+    pub fn find_course_by_code(&self, code: &str) -> Option<&Course> {
+        self.index
+            .course_codes
+            .get(&code.trim().to_lowercase())
+            .and_then(|&id| self.find_course(id))
+    }
+
+    /// A new number of students for a course, e.g. from the registrations in
+    /// the student information system. The lessons already on the timetable
+    /// stay where they are; `rooms_too_small` lists the ones whose room no
+    /// longer seats everybody.
+    pub fn set_course_student_count(&mut self, course_id: u32, student_count: u32) -> Result<(), String> {
+        let position = self
+            .index
+            .courses
+            .position(course_id)
+            .ok_or_else(|| format!("Course with the id [{course_id}] was not found."))?;
+        self.courses[position].set_student_count(student_count)
+    }
+
+    /// Lessons of the course held in a room with fewer seats than the course
+    /// has students
+    pub fn rooms_too_small(&self, course_id: u32) -> Vec<&ScheduleEntry> {
+        let Some(course) = self.find_course(course_id) else {
+            return Vec::new();
+        };
+        self.lessons_of_course(course_id)
+            .filter(|e| {
+                self.find_classroom(e.classroom_id())
+                    .is_some_and(|room| room.capacity() < course.student_count())
+            })
+            .collect()
+    }
+
     /// A course can't be deleted while it still has lessons on the timetable
     pub fn remove_course(&mut self, id: u32) -> Result<(), String> {
         let lessons = self.count_schedule(UsedBy::Course, id);

@@ -6,11 +6,13 @@
 use std::path::Path;
 
 use super::menu::{allowed, ask_filtered, print_all, print_schedule, report, report_logged};
-use crate::export;
+use crate::export::calendar::{Date, Term};
+use crate::export::{self, Audience, FileKind};
 use crate::import::{self, Kind, Mode};
 use crate::lang::Lang;
-use crate::model::{Availability, Faculty, Permission, Program, User};
+use crate::model::{Availability, Faculty, Permission, Program, User, Weekday};
 use crate::repository::DataStore;
+use crate::service::room_usage::{self, Window};
 use crate::service::{auth, hierarchy};
 use crate::service::auto_scheduler::{self, Options, Request};
 use crate::service::workflow;
@@ -286,10 +288,15 @@ pub fn save_load_menu(store: &mut DataStore, user: &User) -> bool {
 pub fn export_menu(store: &DataStore) {
     println!();
     println!("--- DISA AKTAR ---");
-    println!("[1] Excel (CSV)   [2] Yazdirilabilir sayfa / PDF (HTML)   [0] Geri");
-    let choice = read_number_in("Choice:", 0u32, 2);
-    if choice == 0 {
-        return;
+    println!("[1] Excel (CSV)   [2] Yazdirilabilir sayfa / PDF (HTML)   [3] Takvim (iCal, .ics)");
+    println!("[4] Her ogretim elemani / derslik / ogrenci grubu icin ayri program");
+    println!("[5] Derslik kullanim raporu   [0] Geri");
+    let choice = read_number_in("Choice:", 0u32, 5);
+    match choice {
+        0 => return,
+        4 => return export_each(store),
+        5 => return room_usage_report(store),
+        _ => {}
     }
     let entries = ask_filtered(store);
     if entries.is_empty() {
@@ -299,6 +306,12 @@ pub fn export_menu(store: &DataStore) {
     let (path, text) = if choice == 1 {
         let path = read_text_or("File", "ders_programi.csv");
         let text = export::schedule_csv(store, &entries);
+        (path, text)
+    } else if choice == 3 {
+        let term = read_term();
+        let path = read_text_or("File", "ders_programi.ics");
+        let title = read_text_or("Calendar name", "Ders Programi");
+        let text = export::calendar::schedule_ics(store, &entries, &title, term, Lang::Tr);
         (path, text)
     } else {
         let path = read_text_or("File", "ders_programi.html");
@@ -312,6 +325,97 @@ pub fn export_menu(store: &DataStore) {
     );
     if choice == 2 {
         println!("Open it in a browser and print it (Ctrl+P) or choose \"Save as PDF\".");
+    }
+    if choice == 3 {
+        println!("Import it in Google Calendar (Settings > Import) or Outlook, or put it on a web address to subscribe.");
+    }
+}
+
+/// The first day of the term and its number of weeks, for calendar files
+fn read_term() -> Term {
+    let suggested = Date::today().next(Weekday::Monday).to_string();
+    let first_day = loop {
+        let text = read_text_or("First day of the term (2027-02-15 or 15.02.2027)", &suggested);
+        match Date::parse(&text) {
+            Some(date) => break date,
+            None => println!("Error: [{text}] is not a date."),
+        }
+    };
+    let weeks = read_number_in("Weeks in the term:", 1u32, 52);
+    Term { first_day, weeks }
+}
+
+/// One timetable per teacher, room or student group: a booklet or a folder
+fn export_each(store: &DataStore) {
+    println!("[1] Her ogretim elemani   [2] Her derslik   [3] Her ogrenci grubu");
+    let audience = Audience::ALL[read_number_in("Choice:", 1u32, 3) as usize - 1];
+    let timetables = export::timetables(store, audience, Lang::Tr);
+    if timetables.is_empty() {
+        println!("No lessons, nothing to export.");
+        return;
+    }
+    println!("{} timetable(s).", timetables.len());
+    println!("[1] Tek kitapcik (HTML, her biri ayri sayfada)   [2] Klasore ayri HTML   [3] Klasore ayri CSV   [4] Klasore ayri takvim (.ics)");
+    let kind = match read_number_in("Choice:", 1u32, 4) {
+        1 => {
+            let path = read_text_or("File", &format!("{}.html", audience.name()));
+            let text = export::booklet_html(store, &timetables, audience.label(Lang::Tr), Lang::Tr);
+            report(
+                export::write_file(Path::new(&path), &text),
+                &format!("Wrote {} timetable(s) to {path}; each prints on its own page.", timetables.len()),
+            );
+            return;
+        }
+        2 => FileKind::Html,
+        3 => FileKind::Csv,
+        _ => FileKind::Calendar(read_term()),
+    };
+    let dir = read_text_or("Folder", audience.name());
+    let files = export::each_file(store, &timetables, kind, Lang::Tr);
+    match export::write_files(Path::new(&dir), &files) {
+        Ok(n) => println!("Wrote {n} file(s) into {dir}."),
+        Err(problem) => println!("Error: {problem}"),
+    }
+}
+
+/// How much each room is used, on screen and optionally as a file
+fn room_usage_report(store: &DataStore) {
+    let window = Window::default();
+    let usage = room_usage::room_usage(store, &window);
+    let all = room_usage::overall(&usage);
+    println!(
+        "{} room(s), {} never used. Weekdays {}-{}: time used {:.0}%, seats filled {:.0}% on average.",
+        all.rooms,
+        all.unused,
+        window.start,
+        window.end,
+        all.time_share * 100.0,
+        all.seat_share * 100.0
+    );
+    println!("  {:<10} {:>8} {:>8} {:>10} {:>8}", "Room", "Lessons", "Hours", "Time used", "Seats");
+    for (room, u) in store.classrooms().iter().zip(&usage) {
+        println!(
+            "  {:<10} {:>8} {:>8.1} {:>9.0}% {:>7.0}%",
+            room.code(),
+            u.lessons,
+            f64::from(u.minutes + u.minutes_outside) / 60.0,
+            u.time_share() * 100.0,
+            u.seat_share() * 100.0
+        );
+    }
+    println!("[1] CSV dosyasina yaz   [2] HTML rapor yaz   [0] Geri");
+    match read_number_in("Choice:", 0u32, 2) {
+        1 => {
+            let path = read_text_or("File", "derslik_kullanimi.csv");
+            let result = export::write_file(Path::new(&path), &export::room_usage_csv(store, &window, Lang::Tr));
+            report(result, &format!("Wrote {path}."));
+        }
+        2 => {
+            let path = read_text_or("File", "derslik_kullanimi.html");
+            let result = export::write_file(Path::new(&path), &export::room_usage_html(store, &window, Lang::Tr));
+            report(result, &format!("Wrote {path}."));
+        }
+        _ => {}
     }
 }
 
@@ -467,12 +571,13 @@ pub fn import_menu(store: &mut DataStore, user: &User) {
     println!("--- TOPLU ICE AKTARMA (CSV) ---");
     println!("[1] Fakulteler   [2] Bolumler   [3] Programlar");
     println!("[4] Ogretim elemanlari   [5] Derslikler   [6] Dersler");
-    println!("[7] Bos sablon dosyalarini yaz   [0] Geri");
-    let choice = read_number_in("Choice:", 0u32, 7);
+    println!("[7] Ogrenci sayilari (ogrenci bilgi sistemi: ders basina sayi veya kayit listesi)");
+    println!("[8] Bos sablon dosyalarini yaz   [0] Geri");
+    let choice = read_number_in("Choice:", 0u32, 8);
     if choice == 0 || !allowed(user, Permission::ManageRecords) {
         return;
     }
-    if choice == 7 {
+    if choice == 8 {
         let dir = read_text_or("Folder for the templates", "sablonlar");
         let result = std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {dir}: {e}"))
@@ -501,8 +606,9 @@ pub fn import_menu(store: &mut DataStore, user: &User) {
     if check.added == 0 {
         return;
     }
+    let what = if kind == Kind::Enrollments { "Update the student number of these" } else { "Add these" };
     let mode = if check.problems.is_empty() {
-        if !read_yes_no(&format!("Add these {} record(s)?", check.added)) {
+        if !read_yes_no(&format!("{what} {} record(s)?", check.added)) {
             return;
         }
         Mode::AllOrNothing
@@ -531,5 +637,11 @@ fn print_import_report(report: &import::Report) {
     }
     if report.problems.len() > SHOWN {
         println!("  ... and {} more", report.problems.len() - SHOWN);
+    }
+    for warning in report.warnings.iter().take(SHOWN) {
+        println!("  warning: {warning}");
+    }
+    if report.warnings.len() > SHOWN {
+        println!("  ... and {} more warning(s)", report.warnings.len() - SHOWN);
     }
 }

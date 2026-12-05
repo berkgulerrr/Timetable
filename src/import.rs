@@ -1,5 +1,6 @@
 // Bulk import: many faculties, departments, programs, teachers, classrooms or
-// courses at once from a CSV file (Excel: "Save as > CSV").
+// courses at once from a CSV file (Excel: "Save as > CSV"), and the number of
+// students of each course from the student information system.
 //
 // Unlike the saved data files (storage.rs), an import file is written by a
 // person or exported from another system, so it is read loosely:
@@ -28,6 +29,10 @@ pub enum Kind {
     Teachers,
     Classrooms,
     Courses,
+    /// Student numbers for courses already here: either a count per course,
+    /// or the registrations themselves (one row per student and course) as
+    /// the student information system exports them
+    Enrollments,
 }
 
 /// What to do when some rows are wrong
@@ -59,13 +64,14 @@ const CODE: Field = field("code", &["code", "kod"], true);
 const NAME: Field = field("name", &["name", "ad", "adi", "isim"], true);
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Faculties,
         Kind::Departments,
         Kind::Programs,
         Kind::Teachers,
         Kind::Classrooms,
         Kind::Courses,
+        Kind::Enrollments,
     ];
 
     /// "teachers", also the template's file name
@@ -77,6 +83,7 @@ impl Kind {
             Kind::Teachers => "teachers",
             Kind::Classrooms => "classrooms",
             Kind::Courses => "courses",
+            Kind::Enrollments => "enrollments",
         }
     }
 
@@ -88,6 +95,7 @@ impl Kind {
             Kind::Teachers => lang.t("Öğretim elemanları", "Teachers"),
             Kind::Classrooms => lang.t("Derslikler", "Classrooms"),
             Kind::Courses => lang.t("Dersler", "Courses"),
+            Kind::Enrollments => lang.t("Öğrenci sayıları (öğrenci bilgi sistemi)", "Student numbers (student information system)"),
         }
     }
 
@@ -141,6 +149,15 @@ impl Kind {
                 PROGRAM,
                 ID,
             ] },
+            Kind::Enrollments => const { &[
+                field("course", &["course", "course_code", "code", "ders", "ders_kodu", "kod"], true),
+                field("student_count", &["student_count", "students", "enrolled", "ogrenci_sayisi", "kayitli"], false),
+                field(
+                    "student",
+                    &["student", "student_id", "student_no", "student_number", "ogrenci", "ogrenci_no", "ogrenci_numarasi"],
+                    false,
+                ),
+            ] },
         }
     }
 
@@ -164,6 +181,7 @@ impl Kind {
                 "",
                 "BLM-EN",
             ],
+            Kind::Enrollments => &["BLM101", "62"],
         }
     }
 }
@@ -171,7 +189,13 @@ impl Kind {
 /// A CSV file to fill in: the header and one example row. The id column is
 /// left out, the program chooses the ids.
 pub fn template(kind: Kind) -> String {
-    let fields: Vec<&str> = kind.fields().iter().map(|f| f.key).filter(|k| *k != "id").collect();
+    let fields: Vec<&str> = kind
+        .fields()
+        .iter()
+        .map(|f| f.key)
+        .filter(|k| *k != "id")
+        .take(kind.example().len())
+        .collect();
     let mut text = csv::line(&fields, ',');
     text.push_str(&csv::line(kind.example(), ','));
     text
@@ -189,13 +213,17 @@ pub struct Report {
     pub kind: Kind,
     /// Data rows in the file (the header not counted)
     pub rows: usize,
-    /// Rows that were (or, when only checking, would be) added
+    /// Rows that were (or, when only checking, would be) added; for
+    /// enrollments, the courses whose student number was (would be) set
     pub added: usize,
     pub problems: Vec<Problem>,
     /// Header names the import doesn't know, so their values were not used
     pub ignored_columns: Vec<String>,
     /// True when the records are now in the store
     pub applied: bool,
+    /// Things to look at that did not stop the import, e.g. a lesson whose
+    /// room is now too small for the new number of students
+    pub warnings: Vec<String>,
 }
 
 impl Report {
@@ -203,6 +231,9 @@ impl Report {
     pub fn summary(&self, lang: Lang) -> String {
         let kind = self.kind.label(lang).to_lowercase();
         let (rows, added, bad) = (self.rows, self.added, self.problems.len());
+        if self.kind == Kind::Enrollments {
+            return self.enrollment_summary(lang);
+        }
         let mut text = match (self.applied, lang) {
             (true, Lang::Tr) => format!("{rows} satırdan {added} tanesi eklendi ({kind})."),
             (true, Lang::En) => format!("Added {added} of {rows} row(s) ({kind})."),
@@ -221,6 +252,29 @@ impl Report {
             text.push_str(&lang.pick(
                 format!(" Kullanılmayan sütunlar: {}.", self.ignored_columns.join(", ")),
                 format!(" Columns not used: {}.", self.ignored_columns.join(", ")),
+            ));
+        }
+        text
+    }
+
+    fn enrollment_summary(&self, lang: Lang) -> String {
+        let (rows, courses, bad) = (self.rows, self.added, self.problems.len());
+        let mut text = match (self.applied, lang) {
+            (true, Lang::Tr) => format!("{rows} satırdan {courses} dersin öğrenci sayısı güncellendi."),
+            (true, Lang::En) => format!("Updated the student number of {courses} course(s) from {rows} row(s)."),
+            (false, Lang::Tr) if bad == 0 => format!("{rows} satırın hepsi doğru; {courses} ders güncellenecek (henüz değil)."),
+            (false, Lang::En) if bad == 0 => format!("All {rows} row(s) are fine; {courses} course(s) would be updated (not yet)."),
+            (false, Lang::Tr) => format!("Hiçbir şey değişmedi: {rows} satırdan {bad} tanesinde sorun var."),
+            (false, Lang::En) => format!("Nothing was changed: {bad} of {rows} row(s) have a problem."),
+        };
+        if self.applied && bad > 0 {
+            text.push_str(&lang.pick(format!(" {bad} satır atlandı."), format!(" {bad} row(s) were skipped.")));
+        }
+        if !self.warnings.is_empty() {
+            let n = self.warnings.len();
+            text.push_str(&lang.pick(
+                format!(" {n} derste derslik artık küçük kalıyor."),
+                format!(" {n} lesson(s) are now in a room that is too small."),
             ));
         }
         text
@@ -273,7 +327,12 @@ pub fn import(store: &mut DataStore, kind: Kind, text: &str, mode: Mode) -> Resu
         problems: Vec::new(),
         ignored_columns,
         applied: false,
+        warnings: Vec::new(),
     };
+    if kind == Kind::Enrollments {
+        enrollments(&mut work, &mut report, fields, &place, &header, records)?;
+        return Ok(finish(store, work, report, mode));
+    }
     for (line, row) in records {
         report.rows += 1;
         if row.len() > header.len() && row[header.len()..].iter().any(|v| !v.trim().is_empty()) {
@@ -289,7 +348,11 @@ pub fn import(store: &mut DataStore, kind: Kind, text: &str, mode: Mode) -> Resu
             Err(message) => report.problems.push(Problem { line, message }),
         }
     }
+    Ok(finish(store, work, report, mode))
+}
 
+/// Puts `work` in place of `store` when the mode and the problems allow it
+fn finish(store: &mut DataStore, work: DataStore, mut report: Report, mode: Mode) -> Report {
     let take = match mode {
         Mode::CheckOnly => false,
         Mode::AllOrNothing => report.problems.is_empty(),
@@ -301,7 +364,7 @@ pub fn import(store: &mut DataStore, kind: Kind, text: &str, mode: Mode) -> Resu
     } else if mode == Mode::AllOrNothing && !report.problems.is_empty() {
         report.added = 0;
     }
-    Ok(report)
+    report
 }
 
 /// The separator the header line uses most: ',' ';' or a tab
@@ -532,7 +595,106 @@ fn add_row(store: &mut DataStore, names: &mut Names, kind: Kind, row: &Row) -> R
             .in_program(program);
             store.add_course(course)?;
         }
+        Kind::Enrollments => unreachable!("enrollments are read by `enrollments`"),
     }
+    Ok(())
+}
+
+/// The student numbers of a student-information-system file, set on the
+/// courses of `store`. A file with a student_count column gives the number
+/// of each course; one with only a student column lists registrations, and
+/// each course gets the number of different students registered for it.
+fn enrollments(
+    store: &mut DataStore,
+    report: &mut Report,
+    fields: &'static [Field],
+    place: &[Option<usize>],
+    header: &[String],
+    records: impl Iterator<Item = (usize, Vec<String>)>,
+) -> Result<(), String> {
+    let column = |key: &str| place[fields.iter().position(|f| f.key == key).expect("known field")];
+    let counting = match (column("student_count"), column("student")) {
+        (Some(_), _) => false,
+        (None, Some(_)) => true,
+        (None, None) => {
+            return Err(
+                "The header needs a student_count column (students per course) or a student column \
+                 (one row per registration)."
+                    .to_string(),
+            );
+        }
+    };
+
+    // (course id, first line, number), in the order the courses first appear
+    let mut numbers: Vec<(u32, usize, u32)> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut students: HashMap<u32, HashSet<String>> = HashMap::new();
+    for (line, values) in records {
+        report.rows += 1;
+        if values.len() > header.len() && values[header.len()..].iter().any(|v| !v.trim().is_empty()) {
+            report.problems.push(Problem {
+                line,
+                message: format!("{} fields but the header has {}", values.len(), header.len()),
+            });
+            continue;
+        }
+        let row = Row { fields, place, values: &values };
+        let read = || -> Result<(u32, Option<u32>, String), String> {
+            let code = row.required("course")?;
+            let course = store
+                .find_course_by_code(code)
+                .ok_or_else(|| format!("course [{code}] was not found"))?;
+            if counting {
+                Ok((course.id(), None, row.required("student")?.to_lowercase()))
+            } else {
+                Ok((course.id(), Some(row.number("student_count")?), String::new()))
+            }
+        };
+        match read() {
+            Ok((course, Some(number), _)) => {
+                if seen.insert(course) {
+                    numbers.push((course, line, number));
+                } else {
+                    let code = row.get("course");
+                    report.problems.push(Problem { line, message: format!("course [{code}] is in the file twice") });
+                }
+            }
+            Ok((course, None, student)) => {
+                if seen.insert(course) {
+                    numbers.push((course, line, 0));
+                }
+                students.entry(course).or_default().insert(student);
+            }
+            Err(message) => report.problems.push(Problem { line, message }),
+        }
+    }
+
+    for (course, line, number) in numbers {
+        let number = if counting { students[&course].len() as u32 } else { number };
+        match store.set_course_student_count(course, number) {
+            Ok(()) => {
+                report.added += 1;
+                let course = store.find_course(course).expect("set above");
+                for lesson in store.rooms_too_small(course.id()) {
+                    let room = store.find_classroom(lesson.classroom_id()).expect("checked by rooms_too_small");
+                    report.warnings.push(format!(
+                        "{}: {} students, but room {} on {} {} seats {}",
+                        course.code(),
+                        course.student_count(),
+                        room.code(),
+                        lesson.day().name(),
+                        lesson.start_time(),
+                        room.capacity()
+                    ));
+                }
+            }
+            Err(message) => {
+                let code = store.find_course(course).map_or("?", |c| c.code());
+                report.problems.push(Problem { line, message: format!("{code}: {message}") });
+            }
+        }
+    }
+    report.problems.sort_by_key(|p| p.line);
     Ok(())
 }
 
