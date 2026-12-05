@@ -30,6 +30,8 @@ const LINE: &str = "------------------------------------------------------------
 /// Runs the console app until the user chooses "exit"
 pub fn run() {
     println!("=== KOD KAMPI DERS PROGRAMI ===");
+    println!("(Konsol surumu artik guncellenmiyor; yeni ozellikler timetable-gui.exe icinde.)");
+    println!("(The console version is frozen; new features are in timetable-gui.exe.)");
     let mut store = DataStore::new();
     sample_data::load(&mut store);
     let mut user = login(&mut store);

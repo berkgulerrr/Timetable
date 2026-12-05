@@ -1,6 +1,6 @@
 [package]
 name = "timetable"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # `cargo run` starts the console menu; `cargo run --bin timetable-gui` the window
 default-run = "timetable"
@@ -47,3 +47,7 @@ strip = true
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+
+[dev-dependencies]
+# Only for the tests: random timetables for the property-based conflict tests
+proptest = "1.12.0"

@@ -1,8 +1,8 @@
 # Timetable
 
 A university course timetable planner written in Rust. It is a desktop app
-(`timetable-gui.exe`) and also a console app (`timetable.exe`), and both
-apply the same rules. It plans departments, teachers, courses and classrooms
+(`timetable-gui.exe`), with an older console app (`timetable.exe`) beside
+it; both apply the same rules. It plans departments, teachers, courses and classrooms
 into a weekly timetable without conflicts. It can also build the timetable
 by itself.
 
@@ -179,7 +179,10 @@ the next step is a database server with the app as its client.
 
 ## The console app
 
-`timetable.exe` has the same features as a numbered text menu. It starts with
+`timetable.exe` is the original numbered text menu. **From v0.2.0 on it is
+frozen:** it is kept working and keeps getting bug fixes, but new features
+go only into the desktop app. It already lacks the dashboard and
+drag-and-drop moving. It starts with
 the sample data. Use menu 13 to save to or load from SQLite or a CSV folder,
 menu 14 to export (also calendars, a timetable per teacher, room or group,
 and the room-utilization report), menu 17 for faculties and programs, and
@@ -197,11 +200,27 @@ cargo run                         # the console app
 cargo test                        # all tests
 cargo test --release --test scale -- --ignored --nocapture
                                   # the 10,000 teacher / 20,000 lesson test
+cargo test --release --test conflict_properties
+                                  # the property-based conflict tests
 cargo build --release             # optimised exe files in target\release
 ```
 
 `.cargo\config.toml` links the C runtime statically, so the release exe files
 run on any 64-bit Windows 10/11 PC with nothing else installed.
+
+## Tests
+
+- **Performance:** `tests/scale.rs` builds a synthetic university (by default
+  2,000 teachers and 4,000 lessons; with `--ignored` 10,000 teachers and
+  20,000 lessons) and times every slow step: building, the conflict report,
+  dragging lessons, the dashboard, exports and saving to and loading from
+  SQLite. In a release build each step has a time budget, so a change that
+  makes one much slower fails the test.
+- **Property-based:** `tests/conflict_properties.rs` uses `proptest` to make
+  up hundreds of random timetables and random series of adds, moves and
+  removes, and checks that no clash or limit ever gets through, that a move
+  equals a remove plus an add, and that the conflict report finds exactly
+  the clashes. `PROPTEST_CASES=5000` runs more cases.
 
 Cargo features: `sqlite` and `gui` are on by default.
 `cargo build --no-default-features` builds only the console app, with CSV
@@ -214,6 +233,7 @@ saving only.
 | `rusqlite` (`bundled`) | the SQLite database |
 | `argon2` | password hashing |
 | `rpassword` | typing a password in the console without showing it |
+| `proptest` (tests only) | the property-based tests |
 
 ## Project layout
 
@@ -229,7 +249,7 @@ saving only.
 | `src/service/room_usage.rs` | how much each room is used |
 | `src/service/dashboard.rs` | the dashboard's numbers: course progress, teacher load, per-faculty counts |
 | `src/gui/` | the desktop app |
-| `src/app/` | the console app and the sample data |
+| `src/app/` | the console app (frozen) and the sample data |
 | `tests/` | integration tests |
 
 Every check returns `Result<(), String>` and every lookup returns an

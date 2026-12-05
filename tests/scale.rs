@@ -1,16 +1,26 @@
 // A university-sized timetable, built through the bulk import and the normal
 // add_entry checks, and the store's index checked against plain scans.
 //
-// `cargo test --release --test scale -- --ignored` runs the full size from the
-// roadmap (10,000 teachers and 20,000 lessons).
+// Every slow step (building, the conflict report, dragging a lesson, the
+// dashboard, exports, saving and loading) is timed. In a release build each
+// has a time budget it must stay inside, so a change that makes one of them
+// much slower fails the test; a debug build only prints the times.
+//
+// `cargo test --release --test scale -- --ignored --nocapture` runs the full
+// size from the roadmap (10,000 teachers and 20,000 lessons) and prints the
+// times.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use timetable::export::{self, Audience};
 use timetable::import::{self, Kind, Mode};
+use timetable::lang::Lang;
 use timetable::model::{Time, Weekday};
 use timetable::repository::DataStore;
 use timetable::service::auto_scheduler::{self, Options, Request};
-use timetable::service::schedule_service::{add_entry, find_conflicts, remove_entry};
+use timetable::service::room_usage::{self, Window};
+use timetable::service::schedule_service::{add_entry, check_move, find_conflicts, remove_entry};
+use timetable::service::dashboard;
 
 const DAYS: [Weekday; 5] = [
     Weekday::Monday,
@@ -78,24 +88,107 @@ fn import(store: &mut DataStore, kind: Kind, text: &str) {
     assert!(report.applied, "{kind:?}: {:?}", &report.problems[..report.problems.len().min(3)]);
 }
 
+/// Times each step. Budgets are in milliseconds for 1,000 groups (20,000
+/// lessons) in a release build, about 5 to 10 times what the steps took
+/// when they were set (Dec 2026), and grow in step with the size. A debug
+/// build is many times slower, so there they are not checked.
+struct Clock {
+    groups: usize,
+    lines: Vec<String>,
+    over: Vec<String>,
+}
+
+impl Clock {
+    fn new(groups: usize) -> Clock {
+        Clock { groups, lines: Vec::new(), over: Vec::new() }
+    }
+
+    /// For work that grows with the size of the timetable
+    fn time<T>(&mut self, what: &str, budget_ms: u64, work: impl FnOnce() -> T) -> T {
+        let budget = budget_ms * self.groups as u64 / 1000;
+        self.measure(what, budget, work)
+    }
+
+    /// For work of the same size whatever the size of the timetable
+    fn time_fixed<T>(&mut self, what: &str, budget_ms: u64, work: impl FnOnce() -> T) -> T {
+        self.measure(what, budget_ms, work)
+    }
+
+    fn measure<T>(&mut self, what: &str, budget_ms: u64, work: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let out = work();
+        let took = started.elapsed();
+        // never below 50 ms, so a slow moment of the machine does not fail a
+        // small run
+        let budget = Duration::from_millis(budget_ms.max(50));
+        self.lines.push(format!("{what:<46} {took:>10.1?}   (budget {budget:?})"));
+        if took > budget {
+            self.over.push(format!("{what}: {took:?}, budget {budget:?}"));
+        }
+        out
+    }
+
+    fn finish(self) {
+        println!("{} groups:", self.groups);
+        for line in &self.lines {
+            println!("  {line}");
+        }
+        if cfg!(debug_assertions) {
+            println!("  (debug build: budgets not checked)");
+        } else {
+            assert!(self.over.is_empty(), "over budget: {:#?}", self.over);
+        }
+    }
+}
+
 fn build_and_check(groups: usize) {
-    let started = Instant::now();
-    let mut store = university(groups);
-    let built = started.elapsed();
+    let mut clock = Clock::new(groups);
+    let mut store = clock.time("build: import + every lesson through add_entry", 1000, || university(groups));
     assert_eq!(store.schedule().len(), groups * 20);
     assert_eq!(store.teachers().len(), groups * 10);
 
-    let started = Instant::now();
-    assert!(find_conflicts(&store).is_empty());
-    let checked = started.elapsed();
+    let found = clock.time("conflict report", 100, || find_conflicts(&store));
+    assert!(found.is_empty(), "{:?}", &found[..found.len().min(3)]);
 
     // every kind of clash is still caught
     assert!(add_entry(&mut store, 1, 2, groups as u32, Weekday::Monday, at(9), at(10)).is_err()); // students
     assert!(add_entry(&mut store, 21, 1, 2, Weekday::Monday, at(9), at(10)).is_err()); // teacher
-    println!(
-        "{groups} groups: {} lessons built in {built:?}, conflict report in {checked:?}",
-        store.schedule().len()
-    );
+
+    // dragging a lesson: the week grid asks check_move for every hour of
+    // the week; 1,000 drags of that kind
+    let moves = clock.time_fixed("drag 1,000 lessons over a 40-slot week", 300, || {
+        let mut free = 0;
+        for id in (1..=store.schedule().len() as u32).step_by((groups * 20 / 1000).max(1)).take(1000) {
+            let room = store.find_schedule_entry(id).unwrap().classroom_id();
+            for day in DAYS {
+                for hour in 9..17 {
+                    free += usize::from(check_move(&store, id, room, day, at(hour), at(hour + 2)).is_ok());
+                }
+            }
+        }
+        free
+    });
+    // a full week: each lesson can only go back to its own place
+    assert!(moves > 0);
+
+    clock.time("dashboard", 150, || dashboard::dashboard(&store));
+    clock.time("room usage", 50, || room_usage::room_usage(&store, &Window::default()));
+    clock.time("timetable of every teacher, one HTML booklet", 600, || {
+        let all = export::timetables(&store, Audience::Teachers, Lang::En);
+        assert_eq!(all.len(), groups * 10);
+        export::booklet_html(&store, &all, "Teachers", Lang::En).len()
+    });
+
+    #[cfg(feature = "sqlite")]
+    {
+        use timetable::storage::sqlite;
+        let path = std::env::temp_dir().join(format!("timetable_scale_{groups}_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        clock.time("save to SQLite", 1500, || sqlite::save(&store, &path).unwrap());
+        let loaded = clock.time("load from SQLite", 1000, || sqlite::load(&path).unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.schedule().len(), store.schedule().len());
+    }
 
     // the automatic scheduler on top: a new department with free teachers
     // and rooms, which must fit around all the lessons already there
@@ -114,10 +207,12 @@ fn build_and_check(groups: usize) {
         Request { course_id: course("N2"), teacher_id: teacher("New B") },
         Request { course_id: course("N3"), teacher_id: teacher("New A") },
     ];
-    let started = Instant::now();
-    let outcome = auto_scheduler::auto_schedule(&mut store, &requests, &Options::default()).unwrap();
-    println!("automatic timetable: {} lessons in {:?}", outcome.added.len(), started.elapsed());
+    let outcome = clock.time("automatic timetable for a new department", 300, || {
+        auto_scheduler::auto_schedule(&mut store, &requests, &Options::default()).unwrap()
+    });
+    assert_eq!(outcome.added.len(), 5); // 2h+1h, 2h+1h, 2h
     assert!(find_conflicts(&store).is_empty());
+    clock.finish();
 }
 
 #[test]
