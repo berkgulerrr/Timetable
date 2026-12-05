@@ -1,12 +1,19 @@
 // The timetable: a week grid (or a list), filters, adding and removing
 // lessons, and the conflict report.
+//
+// In the week grid a lesson can be dragged to another day and hour. While it
+// is dragged every slot shows whether the lesson may go there (green) or
+// not (red, with the reason next to the pointer), using the same checks as
+// adding a lesson. Lessons that clash are outlined in red.
 
-use eframe::egui::{self, RichText, Stroke, Ui};
+use std::collections::HashSet;
+
+use eframe::egui::{self, Color32, RichText, Stroke, Ui};
 
 use crate::gui::i18n::{pick, t};
 use crate::gui::app::App;
-use crate::gui::widgets::{self, Items, Tr};
-use crate::model::{ChangeRequest, Permission, ScheduleEntry, Weekday};
+use crate::gui::widgets::{self, Items, ListView, Tr};
+use crate::model::{ChangeRequest, Permission, ScheduleEntry, Time, Weekday};
 use crate::repository::DataStore;
 use crate::service::{hierarchy, schedule_service};
 use crate::service::workflow::{self, Outcome};
@@ -14,6 +21,8 @@ use crate::service::workflow::{self, Outcome};
 pub struct State {
     pub filter: Filter,
     list_view: bool,
+    /// The page of the list view
+    list: ListView,
     course: Option<u32>,
     teacher: Option<u32>,
     classroom: Option<u32>,
@@ -27,6 +36,7 @@ impl Default for State {
         State {
             filter: Filter::default(),
             list_view: false,
+            list: ListView::default(),
             course: None,
             teacher: None,
             classroom: None,
@@ -71,11 +81,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.can(Permission::ChangeScheduleDirectly) || app.can(Permission::RequestScheduleChange) {
         add_form(app, ui, &courses, &teachers, &classrooms);
     }
-    conflict_report(app, ui);
+    let conflicts = schedule_service::conflicts(&app.store);
+    conflict_report(app, ui, &conflicts);
     ui.separator();
 
+    let clashing: HashSet<u32> = conflicts.iter().flat_map(|c| c.entries.iter().copied()).collect();
     let may_change = app.can(Permission::ChangeScheduleDirectly) || app.can(Permission::RequestScheduleChange);
-    let mut remove: Option<u32> = None;
+    let mut action = Action::Nothing;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let entries = app.timetable.filter.apply(&app.store);
         if app.store.schedule().is_empty() {
@@ -85,17 +97,49 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ));
         } else if entries.is_empty() {
             ui.weak(t("Filtreye uyan ders yok.", "No lesson matches the filters."));
-        } else if app.timetable.list_view {
-            remove = list_view(ui, &app.store, &entries, may_change);
+        } else if app.timetable.list_view || entries.len() > WEEK_LIMIT {
+            if !app.timetable.list_view {
+                ui.weak(pick(
+                    format!("Haftalık görünüm için {} ders çok fazla (en çok {WEEK_LIMIT}): bir bölüm, öğretim elemanı veya derslik seçin. Şimdilik liste gösteriliyor.", entries.len()),
+                    format!("{} lessons are too many for the week view (at most {WEEK_LIMIT}): choose a department, teacher or room. The list is shown meanwhile.", entries.len()),
+                ));
+            }
+            action = list_view(ui, &app.store, &entries, may_change, &clashing, &mut app.timetable.list);
         } else {
-            remove = week_view(ui, &app.store, &entries, may_change);
+            action = week_view(ui, &app.store, &entries, may_change, &clashing);
         }
     });
 
-    if let Some(entry_id) = remove {
-        submit(app, ChangeRequest::RemoveEntry { entry_id }, t("Ders programdan silindi.", "Lesson removed from the timetable."));
+    match action {
+        Action::Nothing => {}
+        Action::Remove(entry_id) => submit(
+            app,
+            ChangeRequest::RemoveEntry { entry_id },
+            t("Ders programdan silindi.", "Lesson removed from the timetable."),
+        ),
+        Action::Move(request) => submit(app, request, t("Ders taşındı.", "Lesson moved.")),
+        Action::Refused(problem) => app.error(pick(
+            format!("Ders oraya taşınamaz: {problem}"),
+            format!("The lesson can't go there: {problem}"),
+        )),
     }
 }
+
+/// The week grid draws every lesson; more than this, and the list (which
+/// has pages) is shown instead
+const WEEK_LIMIT: usize = 300;
+
+/// What a click or a drop in the timetable asks for
+enum Action {
+    Nothing,
+    Remove(u32),
+    Move(ChangeRequest),
+    /// A lesson dropped where it may not go, with the reason
+    Refused(String),
+}
+
+/// What is dragged in the week grid: a lesson's id
+struct Dragged(u32);
 
 fn filters(app: &mut App, ui: &mut Ui, faculties: &Items, departments: &Items, teachers: &Items, classrooms: &Items) {
     let filter = &mut app.timetable.filter;
@@ -218,8 +262,8 @@ fn submit(app: &mut App, request: ChangeRequest, done: &str) {
     }
 }
 
-fn conflict_report(app: &App, ui: &mut Ui) {
-    let problems = schedule_service::find_conflicts(&app.store);
+fn conflict_report(app: &App, ui: &mut Ui, conflicts: &[schedule_service::Conflict]) {
+    let problems: Vec<&str> = conflicts.iter().map(|c| c.text.as_str()).collect();
     let title = if problems.is_empty() {
         let n = app.store.schedule().len();
         RichText::new(pick(format!("✔ Çakışma yok ({n} ders)"), format!("✔ No conflicts ({n} lessons)")))
@@ -237,69 +281,201 @@ fn conflict_report(app: &App, ui: &mut Ui) {
                     "Teachers, classrooms, student groups and availability hours are all fine.",
                 ));
             }
-            for problem in &problems {
+            for problem in problems {
                 ui.label(problem);
             }
         });
 }
 
-/// One column per day; returns the id of a lesson whose "Sil" was clicked
-fn week_view(ui: &mut Ui, store: &DataStore, entries: &[&ScheduleEntry], may_change: bool) -> Option<u32> {
+/// One column per day and one row per hour; each lesson sits in the hour it
+/// starts. Every cell is a place a dragged lesson can be dropped.
+fn week_view(
+    ui: &mut Ui,
+    store: &DataStore,
+    entries: &[&ScheduleEntry],
+    may_change: bool,
+    clashing: &HashSet<u32>,
+) -> Action {
     let days: Vec<Weekday> = Weekday::ALL
         .into_iter()
         .filter(|d| (*d as usize) < 5 || entries.iter().any(|e| e.day() == *d))
         .collect();
-    let mut remove = None;
-    ui.columns(days.len(), |columns| {
-        for (column, day) in columns.iter_mut().zip(&days) {
-            column.vertical_centered(|ui| ui.label(RichText::new(day.tr()).size(16.0).strong()));
-            column.separator();
-            let mut of_day: Vec<&&ScheduleEntry> = entries.iter().filter(|e| e.day() == *day).collect();
-            of_day.sort_by_key(|e| (e.start_time(), e.id()));
-            if of_day.is_empty() {
-                column.weak(t("Ders yok", "No lessons"));
-            }
-            for e in of_day {
-                if lesson_card(column, store, e, may_change) {
-                    remove = Some(e.id());
+    let first = entries.iter().map(|e| e.start_time().hour()).min().unwrap_or(8).min(8);
+    let last = entries
+        .iter()
+        .map(|e| e.end_time().hour() + u16::from(e.end_time().minute() > 0))
+        .max()
+        .unwrap_or(18)
+        .max(18);
+
+    // the lesson being dragged, if any
+    let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx()).and_then(|d| store.find_schedule_entry(d.0));
+    if may_change {
+        ui.weak(t(
+            "Bir dersi başka bir gün ve saate sürükleyin: yeşil yerlere taşınabilir, kırmızı yerlere taşınamaz.",
+            "Drag a lesson to another day and hour: green places are free for it, red ones are not.",
+        ));
+    }
+    let width = ((ui.available_width() - 60.0) / days.len() as f32 - 6.0).max(110.0);
+    let mut action = Action::Nothing;
+    let mut note: Option<(bool, String)> = None;
+    egui::Grid::new("week_grid").spacing([4.0, 4.0]).show(ui, |ui| {
+        ui.label("");
+        for day in &days {
+            ui.vertical_centered(|ui| {
+                ui.set_width(width);
+                ui.label(RichText::new(day.tr()).size(16.0).strong());
+            });
+        }
+        ui.end_row();
+        for hour in first..last {
+            ui.label(RichText::new(format!("{hour:02}:00")).weak());
+            for &day in &days {
+                // where the dragged lesson would go: this day and hour, its own minutes and length
+                let target = dragged.and_then(|e| {
+                    let start = Time::new(hour, e.start_time().minute())?;
+                    Some((e, start, start.add_minutes(e.length_in_minutes())?))
+                });
+                let verdict = target.map(|(e, start, end)| {
+                    schedule_service::check_move(store, e.id(), e.classroom_id(), day, start, end)
+                });
+                let fill = match &verdict {
+                    Some(Ok(())) => Color32::from_rgba_unmultiplied(46, 160, 90, 40),
+                    Some(Err(_)) => Color32::from_rgba_unmultiplied(210, 60, 60, 30),
+                    None => ui.visuals().faint_bg_color,
+                };
+                let frame = egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(3.0);
+                let (zone, dropped) = ui.dnd_drop_zone::<Dragged, Action>(frame, |ui| {
+                    ui.set_width(width);
+                    ui.set_min_height(28.0);
+                    let mut here: Vec<&&ScheduleEntry> = entries
+                        .iter()
+                        .filter(|e| e.day() == day && e.start_time().hour() == hour)
+                        .collect();
+                    here.sort_by_key(|e| (e.start_time(), e.id()));
+                    let mut clicked = Action::Nothing;
+                    for e in here {
+                        if lesson_card(ui, store, e, may_change, clashing.contains(&e.id())) {
+                            clicked = Action::Remove(e.id());
+                        }
+                    }
+                    clicked
+                });
+                if let Action::Remove(id) = zone.inner {
+                    action = Action::Remove(id);
+                }
+                if let (Some(verdict), Some((e, start, end))) = (&verdict, target)
+                    && zone.response.contains_pointer()
+                {
+                    note = Some(match verdict {
+                        Ok(()) => (true, format!("{} {}–{}", day.tr(), start, end)),
+                        Err(problem) => (false, problem.clone()),
+                    });
+                    if dropped.is_some() {
+                        let unchanged = e.day() == day && e.start_time() == start;
+                        action = match verdict {
+                            _ if unchanged => Action::Nothing,
+                            Ok(()) => Action::Move(ChangeRequest::MoveEntry {
+                                entry_id: e.id(),
+                                classroom_id: e.classroom_id(),
+                                day,
+                                start,
+                                end,
+                            }),
+                            Err(problem) => Action::Refused(problem.clone()),
+                        };
+                    }
                 }
             }
+            ui.end_row();
         }
     });
-    remove
+
+    // the verdict for the hovered slot, next to the pointer
+    if let (Some((fits, text)), Some(pointer)) = (note, ui.ctx().pointer_latest_pos()) {
+        egui::Area::new(egui::Id::unique("drag_note"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pointer + egui::vec2(18.0, 18.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    if fits {
+                        ui.colored_label(Color32::from_rgb(46, 150, 92), format!("✔ {text}"));
+                    } else {
+                        ui.colored_label(Color32::from_rgb(210, 60, 60), format!("✖ {text}"));
+                    }
+                });
+            });
+    }
+    action
 }
 
-/// Returns true when its "Sil" button was clicked
-fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bool) -> bool {
-    let course = store.find_course(e.course_id());
+/// Returns true when its "Sil" button was clicked. The text part is what is
+/// dragged, so the button stays a plain button.
+fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bool, clashes: bool) -> bool {
     let color = widgets::color_for(e.course_id());
+    let stroke = if clashes {
+        Stroke::new(3.0, Color32::from_rgb(210, 60, 60))
+    } else {
+        Stroke::new(2.0, color)
+    };
     let mut clicked = false;
-    egui::Frame::group(ui.style())
-        .stroke(Stroke::new(2.0, color))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}–{}", e.start_time(), e.end_time())).strong());
-                if may_change {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        clicked = ui
-                            .small_button(t("Sil", "Delete"))
-                            .on_hover_text(t("Bu dersi programdan sil", "Remove this lesson from the timetable"))
-                            .clicked();
-                    });
-                }
-            });
-            ui.label(RichText::new(course.map_or("?", |c| c.code())).color(color).strong());
-            ui.label(course.map_or("?", |c| c.name()));
-            ui.weak(store.find_teacher(e.teacher_id()).map_or("?", |t| t.full_name()));
-            let room = store.find_classroom(e.classroom_id()).map_or("?", |c| c.code());
-            let year = e.class_year();
-            ui.weak(pick(format!("{room} · {year}. sınıf"), format!("{room} · year {year}")));
+    egui::Frame::group(ui.style()).stroke(stroke).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let time = format!("{}–{}", e.start_time(), e.end_time());
+            if clashes {
+                ui.label(RichText::new(format!("▲ {time}")).strong().color(Color32::from_rgb(210, 60, 60)))
+                    .on_hover_text(t("Bu ders başka bir dersle çakışıyor; çakışma raporuna bakın.", "This lesson clashes with another; see the conflict report."));
+            } else {
+                ui.label(RichText::new(time).strong());
+            }
+            if may_change {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    clicked = ui
+                        .small_button(t("Sil", "Delete"))
+                        .on_hover_text(t("Bu dersi programdan sil", "Remove this lesson from the timetable"))
+                        .clicked();
+                });
+            }
         });
+        if may_change {
+            ui.dnd_drag_source(egui::Id::unique(("lesson", e.id())), Dragged(e.id()), |ui| card_text(ui, store, e, color))
+                .response
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(t("Taşımak için sürükleyin", "Drag to move"));
+        } else {
+            card_text(ui, store, e, color);
+        }
+    });
     clicked
 }
 
-fn list_view(ui: &mut Ui, store: &DataStore, entries: &[&ScheduleEntry], may_change: bool) -> Option<u32> {
+fn card_text(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, color: Color32) {
+    let course = store.find_course(e.course_id());
+    ui.vertical(|ui| {
+        ui.label(RichText::new(course.map_or("?", |c| c.code())).color(color).strong());
+        ui.label(course.map_or("?", |c| c.name()));
+        ui.weak(store.find_teacher(e.teacher_id()).map_or("?", |t| t.full_name()));
+        let room = store.find_classroom(e.classroom_id()).map_or("?", |c| c.code());
+        let year = e.class_year();
+        ui.weak(pick(format!("{room} · {year}. sınıf"), format!("{room} · year {year}")));
+    });
+}
+
+/// The lessons as a table, 100 a page
+fn list_view(
+    ui: &mut Ui,
+    store: &DataStore,
+    entries: &[&ScheduleEntry],
+    may_change: bool,
+    clashing: &HashSet<u32>,
+    view: &mut ListView,
+) -> Action {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|e| (e.day(), e.start_time(), e.id()));
+    let shown = view.pager(ui, sorted.len(), sorted.len());
+    let entries = &sorted[shown];
     let mut remove = None;
     egui::Grid::new("lesson_list").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
         for title in [
@@ -317,7 +493,11 @@ fn list_view(ui: &mut Ui, store: &DataStore, entries: &[&ScheduleEntry], may_cha
         ui.end_row();
         for e in entries {
             let course = store.find_course(e.course_id());
-            ui.label(e.id().to_string());
+            if clashing.contains(&e.id()) {
+                ui.colored_label(Color32::from_rgb(210, 60, 60), format!("▲ {}", e.id()));
+            } else {
+                ui.label(e.id().to_string());
+            }
             ui.label(e.day().tr());
             ui.label(format!("{}–{}", e.start_time(), e.end_time()));
             ui.label(course.map_or("?".to_string(), |c| format!("{} {}", c.code(), c.name())));
@@ -334,5 +514,5 @@ fn list_view(ui: &mut Ui, store: &DataStore, entries: &[&ScheduleEntry], may_cha
             ui.end_row();
         }
     });
-    remove
+    remove.map_or(Action::Nothing, Action::Remove)
 }

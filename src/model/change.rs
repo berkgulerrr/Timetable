@@ -103,6 +103,14 @@ pub enum ChangeRequest {
     RemoveEntry {
         entry_id: u32,
     },
+    /// The same lesson at another time, or in another room; it keeps its id
+    MoveEntry {
+        entry_id: u32,
+        classroom_id: u32,
+        day: Weekday,
+        start: Time,
+        end: Time,
+    },
 }
 
 impl ChangeRequest {
@@ -111,6 +119,7 @@ impl ChangeRequest {
         match self {
             ChangeRequest::AddEntry { start, end, .. } => check_time_range(*start, *end),
             ChangeRequest::RemoveEntry { .. } => Ok(()),
+            ChangeRequest::MoveEntry { start, end, .. } => check_time_range(*start, *end),
         }
     }
 }
@@ -132,6 +141,16 @@ impl fmt::Display for ChangeRequest {
             ChangeRequest::RemoveEntry { entry_id } => {
                 write!(f, "remove schedule entry [{entry_id}]")
             }
+            ChangeRequest::MoveEntry {
+                entry_id,
+                classroom_id,
+                day,
+                start,
+                end,
+            } => write!(
+                f,
+                "move schedule entry [{entry_id}] to classroom [{classroom_id}] {day} {start}-{end}"
+            ),
         }
     }
 }

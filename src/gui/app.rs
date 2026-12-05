@@ -13,6 +13,7 @@ use crate::service::auth::{self, Login};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Timetable,
+    Dashboard,
     Records,
     Availability,
     AutoSchedule,
@@ -23,8 +24,9 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Timetable,
+        Page::Dashboard,
         Page::Records,
         Page::Availability,
         Page::AutoSchedule,
@@ -37,6 +39,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::Timetable => t("📅  Ders programı", "📅  Timetable"),
+            Page::Dashboard => t("📊  Pano", "📊  Dashboard"),
             Page::Records => t("📋  Kayıtlar", "📋  Records"),
             Page::Availability => t("🕘  Uygunluk saatleri", "🕘  Availability"),
             Page::AutoSchedule => t("⚙  Otomatik program", "⚙  Automatic timetable"),
@@ -87,6 +90,7 @@ pub struct App {
     pub status: Option<Status>,
     pub timetable: pages::timetable::State,
     pub records: pages::records::State,
+    pub dashboard: pages::dashboard::State,
     pub planning: pages::planning::State,
     pub admin: pages::admin::State,
     pub files: pages::files::State,
@@ -105,6 +109,7 @@ impl App {
             status: Some(status),
             timetable: Default::default(),
             records: Default::default(),
+            dashboard: Default::default(),
             planning: Default::default(),
             admin: Default::default(),
             files,
@@ -466,6 +471,7 @@ impl App {
         self.status_bar(ui);
         egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
             Page::Timetable => pages::timetable::show(self, ui),
+            Page::Dashboard => pages::dashboard::show(self, ui),
             Page::Records => pages::records::show(self, ui),
             Page::Availability => pages::planning::availability(self, ui),
             Page::AutoSchedule => pages::planning::auto_schedule(self, ui),

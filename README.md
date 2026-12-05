@@ -13,7 +13,13 @@ by itself.
   student groups. A teacher has a home department but can teach in any
   faculty; the app shows who is teaching outside their faculty.
 - **Weekly timetable** with filters by department, teacher, classroom and day,
-  as a week grid or a list, and a live conflict report.
+  as a week grid or a list, and a live conflict report. Lessons can be
+  dragged to another day and hour; while one is dragged, every slot shows
+  whether it may go there.
+- **Dashboard:** conflicts and course progress per faculty, the courses still
+  missing hours, teacher load and room use at a glance.
+- **Built for thousands of records:** every list has a search box and pages,
+  and long drop-down lists can be searched.
 - **Conflict checks** on every lesson: a teacher or classroom can't be in two
   places at once, and a student group (department and year) can't have two
   lessons at the same time. Teachers have a weekly hour limit. A classroom must
@@ -71,14 +77,28 @@ The menu on the left has these pages:
 
 | Page | What it does |
 |---|---|
-| Timetable | Week grid or list, filters, add or delete lessons, conflict report |
-| Records | Faculties, departments, programs, teachers, courses and classrooms (with equipment) |
+| Timetable | Week grid or list, filters, add, move (drag) or delete lessons, conflict report |
+| Dashboard | Per faculty: courses fully, partly or not placed and conflicts; missing hours, teacher load, room use |
+| Records | Faculties, departments, programs, teachers, courses and classrooms (with equipment), with search and pages |
 | Availability | Each teacher's unavailable and preferred hours |
 | Automatic timetable | Pick a teacher per course (or assign them in one click) and build the timetable |
 | Pending approvals | Editors' timetable changes waiting for an administrator |
 | Change history | Who changed what, and when |
 | Users | Add and delete users, reset passwords |
 | Save / Load / Export | SQLite database, CSV folder, bulk import, Excel CSV and printable HTML/PDF |
+
+**Moving a lesson.** In the week grid, drag a lesson by its name to another
+day and hour. While you drag, the slots where it may go turn green and the
+others red, and the reason is shown next to the pointer (the teacher is
+busy, the room is taken, the students have another lesson...). The lesson
+keeps its minutes and length. An editor's move waits for approval like any
+other change. Lessons that clash are outlined in red. With more than 300
+lessons in view the list is shown instead; choose a department, teacher or
+room to get the grid.
+
+**Long lists.** The records pages show 100 rows a page with a search box
+(case and Turkish letters don't matter: `cagri` finds `Çağrı`). Drop-down
+lists with more than 15 entries have a search box of their own.
 
 **Saving.** Every change (a lesson, a record, a password) is saved at once to
 the current data file. That file is opened again at the next start. The first
@@ -207,6 +227,7 @@ saving only.
 | `src/import.rs` | bulk import from CSV, with templates and a report; student numbers |
 | `src/export.rs`, `src/export/calendar.rs` | Excel CSV, printable HTML, a timetable per teacher / room / group, iCalendar, the room report |
 | `src/service/room_usage.rs` | how much each room is used |
+| `src/service/dashboard.rs` | the dashboard's numbers: course progress, teacher load, per-faculty counts |
 | `src/gui/` | the desktop app |
 | `src/app/` | the console app and the sample data |
 | `tests/` | integration tests |

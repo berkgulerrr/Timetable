@@ -25,7 +25,28 @@ pub fn add_entry(
     start: Time,
     end: Time,
 ) -> Result<(), String> {
+    let lesson = Lesson { course_id, teacher_id, classroom_id, day, start, end };
+    let entry = check(store, None, &lesson, store.next_schedule_entry_id())?;
+    store.add_schedule_entry(entry);
+    Ok(())
+}
+
+/// A lesson that is about to go on the timetable
+struct Lesson {
+    course_id: u32,
+    teacher_id: u32,
+    classroom_id: u32,
+    day: Weekday,
+    start: Time,
+    end: Time,
+}
+
+/// Every rule for `lesson`, as if lesson `ignore` were not on the timetable
+/// (it is the one being moved). Ok with the entry to add, under `id`.
+fn check(store: &DataStore, ignore: Option<u32>, lesson: &Lesson, id: u32) -> Result<ScheduleEntry, String> {
+    let Lesson { course_id, teacher_id, classroom_id, day, start, end } = *lesson;
     check_time_range(start, end)?;
+    let others = |e: &&ScheduleEntry| Some(e.id()) != ignore;
 
     let course = store
         .find_course(course_id)
@@ -35,47 +56,105 @@ pub fn add_entry(
     let teacher = store
         .find_teacher(teacher_id)
         .ok_or_else(|| format!("Teacher with the id [{teacher_id}] was not found."))?;
-    teacher_rules::check_teacher_free(store.lessons_of_teacher_on(teacher_id, day), teacher_id, day, start, end)?;
-    teacher_rules::check_max_weekly_hours(teacher, store.lessons_of_teacher(teacher_id), start, end)?;
+    teacher_rules::check_teacher_free(
+        store.lessons_of_teacher_on(teacher_id, day).filter(others),
+        teacher_id,
+        day,
+        start,
+        end,
+    )?;
+    teacher_rules::check_max_weekly_hours(teacher, store.lessons_of_teacher(teacher_id).filter(others), start, end)?;
     availability_rules::check_teacher_available(store.availability_of(teacher_id), teacher_id, day, start, end)?;
 
     // the classroom
     let classroom = store
         .find_classroom(classroom_id)
         .ok_or_else(|| format!("Classroom with the id [{classroom_id}] was not found."))?;
-    classroom_rules::check_classroom_free(store.lessons_in_room_on(classroom_id, day), classroom_id, day, start, end)?;
+    classroom_rules::check_classroom_free(
+        store.lessons_in_room_on(classroom_id, day).filter(others),
+        classroom_id,
+        day,
+        start,
+        end,
+    )?;
     classroom_rules::check_capacity(classroom, course)?;
     classroom_rules::check_room_type(classroom, course)?;
     classroom_rules::check_projector(classroom, course)?;
     classroom_rules::check_equipment(classroom, course)?;
 
     // the students and the course's weekly hours
-    let group = store.lessons_of_group_on(course.department_id(), course.class_year(), course.program_id(), day);
+    let group = store
+        .lessons_of_group_on(course.department_id(), course.class_year(), course.program_id(), day)
+        .filter(others);
     course_rules::check_student_group_free(group, course, day, start, end)?;
-    course_rules::check_weekly_hours(course, store.lessons_of_course(course_id), start, end)?;
+    course_rules::check_weekly_hours(course, store.lessons_of_course(course_id).filter(others), start, end)?;
 
-    // BORROW CHECKER NOTE:
-    // `course` is a borrow *into* `store`. While it is alive, `store` can't be
-    // changed (otherwise the Vec could reallocate and `course` would point at
-    // freed memory, the classic C bug). So: copy out the two numbers we need,
-    // stop using `course`, and only then call the `&mut` methods on `store`.
-    let department_id = course.department_id();
-    let class_year = course.class_year();
-    let program_id = course.program_id();
-
-    let entry = ScheduleEntry::new(
-        store.next_schedule_entry_id(),
+    // The department and the class year are copied from the course, so they
+    // can never disagree with it.
+    Ok(ScheduleEntry::new(
+        id,
         course_id,
         teacher_id,
         classroom_id,
-        department_id,
-        class_year,
+        course.department_id(),
+        course.class_year(),
         day,
         start,
         end,
     )?
-    .for_program(program_id);
-    store.add_schedule_entry(entry);
+    .for_program(course.program_id()))
+}
+
+/// Ok when lesson `entry_id` could move to this room, day and time; the
+/// same checks as `move_entry`, without changing anything. The week grid
+/// asks this for every slot while a lesson is dragged.
+pub fn check_move(
+    store: &DataStore,
+    entry_id: u32,
+    classroom_id: u32,
+    day: Weekday,
+    start: Time,
+    end: Time,
+) -> Result<(), String> {
+    let entry = store
+        .find_schedule_entry(entry_id)
+        .ok_or_else(|| format!("Schedule entry with the id [{entry_id}] was not found."))?;
+    let lesson = Lesson {
+        course_id: entry.course_id(),
+        teacher_id: entry.teacher_id(),
+        classroom_id,
+        day,
+        start,
+        end,
+    };
+    check(store, Some(entry_id), &lesson, entry_id).map(|_| ())
+}
+
+/// Moves a lesson to another room, day or time. It keeps its id, course and
+/// teacher. Every rule is checked as for a new lesson, with the lesson's old
+/// place counted as free; when one fails nothing changes.
+pub fn move_entry(
+    store: &mut DataStore,
+    entry_id: u32,
+    classroom_id: u32,
+    day: Weekday,
+    start: Time,
+    end: Time,
+) -> Result<(), String> {
+    let entry = store
+        .find_schedule_entry(entry_id)
+        .ok_or_else(|| format!("Schedule entry with the id [{entry_id}] was not found."))?;
+    let lesson = Lesson {
+        course_id: entry.course_id(),
+        teacher_id: entry.teacher_id(),
+        classroom_id,
+        day,
+        start,
+        end,
+    };
+    let moved = check(store, Some(entry_id), &lesson, entry_id)?;
+    store.remove_schedule_entry(entry_id);
+    store.add_schedule_entry(moved);
     Ok(())
 }
 
@@ -149,6 +228,19 @@ pub fn describe(store: &DataStore, e: &ScheduleEntry) -> String {
 /// Adding a lesson already prevents this, so a healthy program returns an
 /// empty Vec. It is a safety net for sample data and for the demo.
 pub fn find_conflicts(store: &DataStore) -> Vec<String> {
+    conflicts(store).into_iter().map(|c| c.text).collect()
+}
+
+/// One problem of the conflict report and the lessons it is about
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub entries: Vec<u32>,
+    pub text: String,
+}
+
+/// `find_conflicts` with the lessons of each problem, so the week grid can
+/// mark them
+pub fn conflicts(store: &DataStore) -> Vec<Conflict> {
     let mut problems = Vec::new();
     let entries = list_sorted(store);
 
@@ -162,7 +254,7 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
             e.start_time(),
             e.end_time(),
         ) {
-            problems.push(format!("Entry [{}]: {problem}", e.id()));
+            problems.push(Conflict { entries: vec![e.id()], text: format!("Entry [{}]: {problem}", e.id()) });
         }
     }
 
@@ -194,23 +286,24 @@ pub fn find_conflicts(store: &DataStore) -> Vec<String> {
 
     for (i, j) in pairs {
         let (a, b) = (entries[i], entries[j]);
+        let mut push = |text: String| problems.push(Conflict { entries: vec![a.id(), b.id()], text });
         {
             if a.teacher_id() == b.teacher_id() {
-                problems.push(format!(
+                push(format!(
                     "Teacher conflict between entries [{}] and [{}].",
                     a.id(),
                     b.id()
                 ));
             }
             if a.classroom_id() == b.classroom_id() {
-                problems.push(format!(
+                push(format!(
                     "Classroom conflict between entries [{}] and [{}].",
                     a.id(),
                     b.id()
                 ));
             }
             if a.shares_students_with(b.department_id(), b.class_year(), b.program_id()) {
-                problems.push(format!(
+                push(format!(
                     "Student group conflict between entries [{}] and [{}].",
                     a.id(),
                     b.id()

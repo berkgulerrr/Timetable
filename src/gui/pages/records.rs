@@ -1,11 +1,13 @@
 // Faculties, departments, programs, teachers, courses and classrooms: a
 // table of each with a "Delete" button per row, and a form to add a new one.
+// Each table has a search box and shows 100 rows a page, so thousands of
+// records stay quick to look through.
 
 use eframe::egui::{self, DragValue, RichText, Ui};
 
 use crate::gui::app::App;
 use crate::gui::i18n::t;
-use crate::gui::widgets::{self, Tr};
+use crate::gui::widgets::{self, ListView, Tr};
 use crate::model::{Classroom, Course, Department, Equipment, Faculty, Permission, Program, RoomType, Teacher};
 use crate::service::hierarchy;
 
@@ -22,6 +24,8 @@ enum Tab {
 
 pub struct State {
     tab: Tab,
+    /// Search and page of each tab, in the order of `Tab`
+    views: [ListView; 6],
     // faculty form
     fac_code: String,
     fac_name: String,
@@ -62,6 +66,7 @@ impl Default for State {
     fn default() -> State {
         State {
             tab: Tab::default(),
+            views: Default::default(),
             fac_code: String::new(),
             fac_name: String::new(),
             dept_code: String::new(),
@@ -134,6 +139,11 @@ fn delete_button(ui: &mut Ui, editable: bool) -> bool {
     editable && ui.small_button(t("Sil", "Delete")).clicked()
 }
 
+/// "BLM", or "?" for a department that is gone
+fn department_code(store: &crate::repository::DataStore, id: u32) -> &str {
+    store.find_department(id).map_or("?", |d| d.code())
+}
+
 /// "—", the choice for "no faculty"
 fn none_label() -> &'static str {
     "—"
@@ -173,11 +183,16 @@ fn faculties(app: &mut App, ui: &mut Ui, editable: bool) {
         "Place departments in faculties on the \"Departments\" tab.",
     ));
 
+    let view = &mut app.records.views[Tab::Faculties as usize];
+    view.search_box(ui, t("Kod veya ad", "Code or name"));
+    let query = view.query();
+    let rows: Vec<&Faculty> = app.store.faculties().iter().filter(|f| query.matches(&[f.code(), f.name()])).collect();
+    let shown = view.pager(ui, rows.len(), app.store.faculties().len());
     let mut remove = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("faculties").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
             header(ui, &["#", t("Kod", "Code"), t("Ad", "Name"), t("Bölümler", "Departments"), ""]);
-            for f in app.store.faculties() {
+            for f in &rows[shown] {
                 let departments: Vec<&str> = app
                     .store
                     .departments()
@@ -230,12 +245,22 @@ fn departments(app: &mut App, ui: &mut Ui, editable: bool) {
         ui.separator();
     }
 
+    let view = &mut app.records.views[Tab::Departments as usize];
+    view.search_box(ui, t("Kod, ad veya fakülte", "Code, name or faculty"));
+    let query = view.query();
+    let rows: Vec<&Department> = app
+        .store
+        .departments()
+        .iter()
+        .filter(|d| query.matches(&[d.code(), d.name(), &widgets::faculty_code(&app.store, d.faculty_id())]))
+        .collect();
+    let shown = view.pager(ui, rows.len(), app.store.departments().len());
     let mut remove = None;
     let mut move_to = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("departments").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
             header(ui, &["#", t("Kod", "Code"), t("Ad", "Name"), t("Fakülte", "Faculty"), t("Programlar", "Programs"), ""]);
-            for d in app.store.departments() {
+            for d in &rows[shown] {
                 ui.label(d.id().to_string());
                 ui.label(d.code());
                 ui.label(d.name());
@@ -308,11 +333,21 @@ fn programs(app: &mut App, ui: &mut Ui, editable: bool) {
         "The students of a course in a program are a group of their own: it may be at the same time as a course of another program of the same department and year. A course without a program is for every program of the department.",
     ));
 
+    let view = &mut app.records.views[Tab::Programs as usize];
+    view.search_box(ui, t("Kod, ad veya bölüm", "Code, name or department"));
+    let query = view.query();
+    let rows: Vec<&Program> = app
+        .store
+        .programs()
+        .iter()
+        .filter(|p| query.matches(&[p.code(), p.name(), department_code(&app.store, p.department_id())]))
+        .collect();
+    let shown = view.pager(ui, rows.len(), app.store.programs().len());
     let mut remove = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("programs").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
             header(ui, &["#", t("Kod", "Code"), t("Ad", "Name"), t("Bölüm", "Department"), t("Dersler", "Courses"), ""]);
-            for p in app.store.programs() {
+            for p in &rows[shown] {
                 let courses = app.store.courses().iter().filter(|c| c.program_id() == Some(p.id())).count();
                 ui.label(p.id().to_string());
                 ui.label(RichText::new(p.code()).strong());
@@ -364,6 +399,16 @@ fn teachers(app: &mut App, ui: &mut Ui, editable: bool) {
         ui.separator();
     }
 
+    let view = &mut app.records.views[Tab::Teachers as usize];
+    view.search_box(ui, t("Ad veya bölüm", "Name or department"));
+    let query = view.query();
+    let rows: Vec<&Teacher> = app
+        .store
+        .teachers()
+        .iter()
+        .filter(|t| query.matches(&[t.full_name(), department_code(&app.store, t.department_id())]))
+        .collect();
+    let shown = view.pager(ui, rows.len(), app.store.teachers().len());
     let mut remove = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("teachers").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
@@ -380,9 +425,9 @@ fn teachers(app: &mut App, ui: &mut Ui, editable: bool) {
                     "",
                 ],
             );
-            for teacher in app.store.teachers() {
+            for teacher in &rows[shown] {
                 let id = teacher.id();
-                let minutes = crate::service::teacher_rules::assigned_minutes(app.store.schedule(), id);
+                let minutes: u32 = app.store.lessons_of_teacher(id).map(|e| e.length_in_minutes()).sum();
                 let elsewhere: Vec<String> = hierarchy::other_faculties(&app.store, id)
                     .into_iter()
                     .map(|f| widgets::faculty_code(&app.store, Some(f)))
@@ -489,6 +534,19 @@ fn courses(app: &mut App, ui: &mut Ui, editable: bool) {
         ui.separator();
     }
 
+    let view = &mut app.records.views[Tab::Courses as usize];
+    view.search_box(ui, t("Kod, ad, bölüm veya program", "Code, name, department or program"));
+    let query = view.query();
+    let rows: Vec<&Course> = app
+        .store
+        .courses()
+        .iter()
+        .filter(|c| {
+            let program = c.program_id().and_then(|p| app.store.find_program(p)).map_or("", |p| p.code());
+            query.matches(&[c.code(), c.name(), department_code(&app.store, c.department_id()), program])
+        })
+        .collect();
+    let shown = view.pager(ui, rows.len(), app.store.courses().len());
     let mut remove = None;
     let mut move_to = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -509,7 +567,7 @@ fn courses(app: &mut App, ui: &mut Ui, editable: bool) {
                     "",
                 ],
             );
-            for c in app.store.courses() {
+            for c in &rows[shown] {
                 ui.label(c.id().to_string());
                 ui.label(RichText::new(c.code()).color(widgets::color_for(c.id())).strong());
                 ui.label(c.name());
@@ -600,6 +658,16 @@ fn classrooms(app: &mut App, ui: &mut Ui, editable: bool) {
         ui.separator();
     }
 
+    let view = &mut app.records.views[Tab::Classrooms as usize];
+    view.search_box(ui, t("Kod, bina veya tür", "Code, building or type"));
+    let query = view.query();
+    let rows: Vec<&Classroom> = app
+        .store
+        .classrooms()
+        .iter()
+        .filter(|c| query.matches(&[c.code(), c.building_name(), c.room_type().tr()]))
+        .collect();
+    let shown = view.pager(ui, rows.len(), app.store.classrooms().len());
     let mut remove = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::Grid::new("classrooms").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
@@ -617,7 +685,7 @@ fn classrooms(app: &mut App, ui: &mut Ui, editable: bool) {
                     "",
                 ],
             );
-            for c in app.store.classrooms() {
+            for c in &rows[shown] {
                 ui.label(c.id().to_string());
                 ui.label(RichText::new(c.code()).strong());
                 ui.label(c.building_name());

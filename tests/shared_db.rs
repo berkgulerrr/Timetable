@@ -227,7 +227,7 @@ fn a_full_save_from_elsewhere_is_noticed_and_an_old_file_is_upgraded() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     assert!(teacher_named(&load(&db.0).unwrap(), "Ece Tan").is_some());
 }
 

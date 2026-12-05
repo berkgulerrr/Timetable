@@ -152,18 +152,61 @@ pub fn id_combo(ui: &mut Ui, salt: &str, value: &mut Option<u32>, items: &Items,
     let selected = value
         .and_then(|v| items.iter().find(|(id, _)| *id == v))
         .map_or_else(|| none_label.unwrap_or(t("Seçiniz…", "Choose…")).to_string(), |(_, text)| text.clone());
+    if items.len() <= SEARCH_FROM {
+        ComboBox::from_id_salt(salt)
+            .width(230.0)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if let Some(label) = none_label {
+                    ui.selectable_value(value, None, label);
+                }
+                for (id, text) in items {
+                    ui.selectable_value(value, Some(*id), text);
+                }
+            });
+        return;
+    }
+    // A long list gets a search box on top, and only the rows in sight are
+    // drawn. Clicking the box must not close the list, so it closes itself
+    // when a row is chosen.
     ComboBox::from_id_salt(salt)
         .width(230.0)
         .selected_text(selected)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            if let Some(label) = none_label {
-                ui.selectable_value(value, None, label);
+            let id = ui.make_persistent_id((salt, "search"));
+            let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+            let response = ui.add(TextEdit::singleline(&mut text).hint_text(t("Ara…", "Search…")).desired_width(220.0));
+            if !response.has_focus() && text.is_empty() {
+                response.request_focus();
             }
-            for (id, text) in items {
-                ui.selectable_value(value, Some(*id), text);
+            ui.data_mut(|d| d.insert_temp(id, text.clone()));
+            let query = Query::new(&text);
+            if let Some(label) = none_label
+                && query.is_empty()
+                && ui.selectable_value(value, None, label).clicked()
+            {
+                ui.close();
             }
+            let matching: Vec<&(u32, String)> = items.iter().filter(|(_, s)| query.matches(&[s])).collect();
+            if matching.is_empty() {
+                ui.weak(t("Uyan kayıt yok", "Nothing matches"));
+            }
+            let row_height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show_rows(ui, row_height, matching.len(), |ui, rows| {
+                    for (id, text) in &matching[rows] {
+                        if ui.selectable_value(value, Some(*id), text).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
         });
 }
+
+/// Lists longer than this get a search box
+const SEARCH_FROM: usize = 15;
 
 pub fn day_combo(ui: &mut Ui, salt: &str, value: &mut Weekday) {
     ComboBox::from_id_salt(salt)
@@ -260,4 +303,128 @@ pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(text).size(18.0).strong());
     ui.add_space(4.0);
+}
+
+/// "Çağrı Öz" -> "cagri oz": lower case without the Turkish marks, so a
+/// search finds a name however it was typed
+pub fn search_key(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| match c {
+            'ı' => Some('i'),
+            'ö' => Some('o'),
+            'ü' => Some('u'),
+            'ş' => Some('s'),
+            'ç' => Some('c'),
+            'ğ' => Some('g'),
+            'â' => Some('a'),
+            'î' => Some('i'),
+            'û' => Some('u'),
+            '\u{307}' => None, // the dot left over from a lower-cased 'İ'
+            other => Some(other),
+        })
+        .collect()
+}
+
+/// The words typed in a search box; a row matches when every word is found
+/// in one of its fields
+pub struct Query(Vec<String>);
+
+impl Query {
+    pub fn new(text: &str) -> Query {
+        Query(search_key(text).split_whitespace().map(str::to_string).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn matches(&self, fields: &[&str]) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let fields: Vec<String> = fields.iter().map(|f| search_key(f)).collect();
+        self.0.iter().all(|word| fields.iter().any(|f| f.contains(word.as_str())))
+    }
+}
+
+/// Rows shown per page in long lists
+pub const PAGE_SIZE: usize = 100;
+
+/// A search box and pages over a long list. Only one page of rows is drawn,
+/// so a list of 10,000 teachers is as quick as one of 100.
+#[derive(Default)]
+pub struct ListView {
+    pub search: String,
+    page: usize,
+}
+
+impl ListView {
+    pub fn query(&self) -> Query {
+        Query::new(&self.search)
+    }
+
+    pub fn search_box(&mut self, ui: &mut Ui, hint: &str) {
+        ui.horizontal(|ui| {
+            ui.label("🔍");
+            let response = ui.add(TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(260.0));
+            if response.changed() {
+                self.page = 0;
+            }
+            if !self.search.is_empty() && ui.small_button("✖").on_hover_text(t("Aramayı temizle", "Clear the search")).clicked() {
+                self.search.clear();
+                self.page = 0;
+            }
+        });
+    }
+
+    /// The count line and the page buttons; the rows of `matching` to draw
+    pub fn pager(&mut self, ui: &mut Ui, matching: usize, total: usize) -> std::ops::Range<usize> {
+        let pages = matching.div_ceil(PAGE_SIZE).max(1);
+        self.page = self.page.min(pages - 1);
+        let from = self.page * PAGE_SIZE;
+        let to = (from + PAGE_SIZE).min(matching);
+        ui.horizontal(|ui| {
+            if matching == total {
+                ui.weak(pick(format!("{total} kayıt"), format!("{total} record(s)")));
+            } else {
+                ui.weak(pick(format!("{total} kayıttan {matching} tanesi uyuyor"), format!("{matching} of {total} record(s) match")));
+            }
+            if pages > 1 {
+                ui.separator();
+                if ui.add_enabled(self.page > 0, egui::Button::new("⏮")).clicked() {
+                    self.page = 0;
+                }
+                if ui.add_enabled(self.page > 0, egui::Button::new("◀")).clicked() {
+                    self.page -= 1;
+                }
+                ui.label(pick(
+                    format!("{}–{} (sayfa {}/{pages})", from + 1, to, self.page + 1),
+                    format!("{}–{} (page {}/{pages})", from + 1, to, self.page + 1),
+                ));
+                if ui.add_enabled(self.page + 1 < pages, egui::Button::new("▶")).clicked() {
+                    self.page += 1;
+                }
+                if ui.add_enabled(self.page + 1 < pages, egui::Button::new("⏭")).clicked() {
+                    self.page = pages - 1;
+                }
+            }
+        });
+        from..to
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_ignores_case_and_turkish_marks() {
+        assert_eq!(search_key("Çağrı ÖZ İnce"), "cagri oz ince");
+        let query = Query::new("  cagri   blm ");
+        assert!(query.matches(&["Çağrı Öz", "BLM"]));
+        assert!(!query.matches(&["Çağrı Öz", "MAT"]));
+        assert!(Query::new("").matches(&["anything"]));
+        assert!(Query::new("ISIK").matches(&["Işık Dağı"]));
+    }
 }

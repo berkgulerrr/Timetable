@@ -47,7 +47,7 @@ pub fn is_outside_department(store: &DataStore, teacher_id: u32, course_id: u32)
 /// None is the faculty of lessons whose department is in no faculty.
 pub fn minutes_by_faculty(store: &DataStore, teacher_id: u32) -> Vec<(Option<u32>, u32)> {
     let mut totals: Vec<(Option<u32>, u32)> = Vec::new();
-    for e in store.schedule().iter().filter(|e| e.teacher_id() == teacher_id) {
+    for e in store.lessons_of_teacher(teacher_id) {
         let faculty = faculty_of_department(store, e.department_id());
         match totals.iter_mut().find(|(f, _)| *f == faculty) {
             Some((_, minutes)) => *minutes += e.length_in_minutes(),

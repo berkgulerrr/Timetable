@@ -15,6 +15,7 @@ pub mod teacher_service;
 pub mod auth;
 pub mod auto_scheduler;
 pub mod availability_rules;
+pub mod dashboard;
 pub mod hierarchy;
 pub mod room_usage;
 pub mod workflow;

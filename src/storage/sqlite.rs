@@ -28,12 +28,14 @@ use crate::repository::DataStore;
 ///      courses.program_id added
 ///   4: the meta table, with a revision number that every save raises, so
 ///      windows sharing one file notice each other's changes (shared.rs)
-const SCHEMA_VERSION: i64 = 4;
+///   5: a pending change may also be 'MOVE' (a lesson dragged to another
+///      time in the week grid)
+const SCHEMA_VERSION: i64 = 5;
 
 /// What turns a file of an older version into the current one, by version.
 /// They run after SCHEMA, which has already created any table that was
 /// missing (so a new column may refer to a new table).
-const UPGRADES: [(i64, &str); 2] = [
+const UPGRADES: [(i64, &str); 3] = [
     (
         1,
         "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';",
@@ -42,6 +44,26 @@ const UPGRADES: [(i64, &str); 2] = [
         2,
         "ALTER TABLE departments ADD COLUMN faculty_id INTEGER REFERENCES faculties (id);
          ALTER TABLE courses ADD COLUMN program_id INTEGER REFERENCES programs (id);",
+    ),
+    (
+        // SQLite can't change a CHECK, so the table is copied into a new one
+        4,
+        "CREATE TABLE pending_v5 (
+             id           INTEGER PRIMARY KEY CHECK (id >= 1),
+             requested_by TEXT NOT NULL,
+             kind         TEXT NOT NULL CHECK (kind IN ('ADD', 'REMOVE', 'MOVE')),
+             course_id    INTEGER,
+             teacher_id   INTEGER,
+             classroom_id INTEGER,
+             day          TEXT,
+             start_time   TEXT,
+             end_time     TEXT,
+             entry_id     INTEGER
+         );
+         INSERT INTO pending_v5 SELECT id, requested_by, kind, course_id, teacher_id, classroom_id,
+             day, start_time, end_time, entry_id FROM pending;
+         DROP TABLE pending;
+         ALTER TABLE pending_v5 RENAME TO pending;",
     ),
 ];
 
@@ -127,7 +149,7 @@ CREATE INDEX IF NOT EXISTS schedule_by_course    ON schedule (course_id);
 CREATE TABLE IF NOT EXISTS pending (
     id           INTEGER PRIMARY KEY CHECK (id >= 1),
     requested_by TEXT NOT NULL,
-    kind         TEXT NOT NULL CHECK (kind IN ('ADD', 'REMOVE')),
+    kind         TEXT NOT NULL CHECK (kind IN ('ADD', 'REMOVE', 'MOVE')),
     course_id    INTEGER,
     teacher_id   INTEGER,
     classroom_id INTEGER,

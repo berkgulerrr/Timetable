@@ -31,6 +31,13 @@ pub fn apply(store: &mut DataStore, request: &ChangeRequest) -> Result<(), Strin
             end,
         } => schedule_service::add_entry(store, course_id, teacher_id, classroom_id, day, start, end),
         ChangeRequest::RemoveEntry { entry_id } => schedule_service::remove_entry(store, entry_id),
+        ChangeRequest::MoveEntry {
+            entry_id,
+            classroom_id,
+            day,
+            start,
+            end,
+        } => schedule_service::move_entry(store, entry_id, classroom_id, day, start, end),
     }
 }
 

@@ -324,6 +324,13 @@ pub(crate) const TABLES: [Table; 11] = [
                 "REMOVE" => ChangeRequest::RemoveEntry {
                     entry_id: num(&row[9], "entry_id")?,
                 },
+                "MOVE" => ChangeRequest::MoveEntry {
+                    entry_id: num(&row[9], "entry_id")?,
+                    classroom_id: num(&row[5], "classroom_id")?,
+                    day: day(&row[6])?,
+                    start: time(&row[7])?,
+                    end: time(&row[8])?,
+                },
                 other => return Err(format!("unknown pending kind [{other}]")),
             };
             store.insert_pending(PendingChange::new(num(&row[0], "id")?, &row[1], request)?)
@@ -378,6 +385,22 @@ fn pending_row(p: &PendingChange) -> Vec<String> {
             row.extend(std::iter::repeat_n(String::new(), 6));
             row.push(entry_id.to_string());
         }
+        ChangeRequest::MoveEntry {
+            entry_id,
+            classroom_id,
+            day,
+            start,
+            end,
+        } => row.extend([
+            "MOVE".to_string(),
+            String::new(),
+            String::new(),
+            classroom_id.to_string(),
+            day.name().to_string(),
+            start.to_string(),
+            end.to_string(),
+            entry_id.to_string(),
+        ]),
     }
     row
 }
