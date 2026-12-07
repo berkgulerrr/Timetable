@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use timetable::model::{Classroom, Course, Department, Program, RoomType, ScheduleEntry, Teacher, Time, Weekday};
 use timetable::repository::DataStore;
-use timetable::service::schedule_service::{add_entry, check_move, conflicts, move_entry, remove_entry};
+use timetable::service::schedule_service::{add_entry, check_move, conflicts, move_entry, remove_entry, set_locked};
 
 const DAYS: [Weekday; 5] = [
     Weekday::Monday,
@@ -98,6 +98,8 @@ enum Op {
     /// `pick` chooses a lesson of the timetable as it is then
     Move { pick: usize, room: u32, slot: Slot },
     Remove { pick: usize },
+    /// Locks the lesson, or unlocks it when it is locked
+    Lock { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -106,6 +108,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(course, teacher, room, slot)| Op::Add { course, teacher, room, slot }),
         3 => (any::<usize>(), 1..=4u32, slot()).prop_map(|(pick, room, slot)| Op::Move { pick, room, slot }),
         1 => any::<usize>().prop_map(|pick| Op::Remove { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Lock { pick }),
     ]
 }
 
@@ -223,12 +226,26 @@ fn play(ops: &[Op]) -> Result<DataStore, TestCaseError> {
                 let moved = move_entry(&mut store, id, room, slot.day, slot.start, slot.end);
                 // asking first and then doing it always agree
                 prop_assert_eq!(&checked, &moved);
+                // a locked lesson never moves
+                prop_assert!(!(e.is_locked() && moved.is_ok()), "locked lesson {id} moved");
                 (moved, clash)
             }
             Op::Remove { pick } => {
                 let Some(id) = picked(&store, pick) else { continue };
-                prop_assert!(remove_entry(&mut store, id).is_ok());
-                prop_assert!(store.find_schedule_entry(id).is_none());
+                let locked = store.find_schedule_entry(id).unwrap().is_locked();
+                // a locked lesson is never deleted, any other one always can be
+                prop_assert_eq!(remove_entry(&mut store, id).is_ok(), !locked);
+                prop_assert_eq!(store.find_schedule_entry(id).is_some(), locked);
+                continue;
+            }
+            Op::Lock { pick } => {
+                let Some(id) = picked(&store, pick) else { continue };
+                let locked = store.find_schedule_entry(id).unwrap().is_locked();
+                prop_assert!(set_locked(&mut store, id, !locked).is_ok());
+                // only the lock changed
+                let after: Vec<_> = store.schedule().iter().map(|e| e.clone().with_locked(false)).collect();
+                let before: Vec<_> = before.iter().map(|e| e.clone().with_locked(false)).collect();
+                prop_assert_eq!(after, before);
                 continue;
             }
         };
@@ -244,7 +261,8 @@ fn play(ops: &[Op]) -> Result<DataStore, TestCaseError> {
 
 proptest! {
     /// Whatever the editors do through the normal checks, the timetable never
-    /// has a clash or breaks a limit, and the index stays right
+    /// has a clash or breaks a limit, and the index stays right; locked
+    /// lessons are never moved or deleted
     #[test]
     fn checked_changes_never_break_a_rule(ops in prop::collection::vec(op(), 1..60)) {
         let store = play(&ops)?;
@@ -259,6 +277,9 @@ proptest! {
         let store = play(&ops)?;
         let Some(id) = picked(&store, pick) else { return Ok(()) };
         let old = store.find_schedule_entry(id).unwrap().clone();
+        if old.is_locked() {
+            return Ok(()); // neither is allowed; checked in play
+        }
 
         let mut moved = store.clone();
         let by_move = move_entry(&mut moved, id, room, to.day, to.start, to.end);

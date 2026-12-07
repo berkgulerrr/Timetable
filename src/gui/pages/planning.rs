@@ -8,7 +8,7 @@ use crate::gui::i18n::{pick, t};
 use crate::gui::app::{App, Page};
 use crate::gui::widgets::{self, Tr};
 use crate::model::{Availability, AvailabilityKind, Permission, Weekday};
-use crate::service::auto_scheduler::{self, Options, Request};
+use crate::service::auto_scheduler::{self, Failure, Options, Request};
 use crate::service::hierarchy;
 
 pub struct State {
@@ -25,6 +25,12 @@ pub struct State {
     day_start: String,
     day_end: String,
     max_block_hours: u32,
+    /// Back-to-back lessons
+    keep_together: bool,
+    all_or_nothing: bool,
+    /// Place the chosen courses' unlocked lessons again too
+    rebuild: bool,
+    report: Option<Report>,
 }
 
 impl Default for State {
@@ -40,6 +46,10 @@ impl Default for State {
             day_start: "09:00".to_string(),
             day_end: "17:00".to_string(),
             max_block_hours: 2,
+            keep_together: true,
+            all_or_nothing: false,
+            rebuild: false,
+            report: None,
         }
     }
 }
@@ -135,6 +145,14 @@ pub fn availability(app: &mut App, ui: &mut Ui) {
 
 // ------------------------------------------------------------ auto schedule
 
+/// What the last run did, shown on the page until the next run
+pub struct Report {
+    placed: usize,
+    removed: usize,
+    failed: Vec<Failure>,
+    split: Vec<u32>,
+}
+
 pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     widgets::heading(ui, t("Otomatik program oluştur", "Build the timetable automatically"));
     if !app.can(Permission::AutoSchedule) {
@@ -145,34 +163,41 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
         return;
     }
     ui.weak(t(
-        "Her ders için öğretim elemanını seçin. Program, eksik saatleri tüm kurallara uyarak yerleştirir; tam bir çözüm bulamazsa hiçbir şeyi değiştirmez.",
-        "Choose a teacher for each course. The missing hours are placed following every rule; if no complete solution is found, nothing changes.",
+        "Her ders için öğretim elemanını seçin. Eksik saatler tüm kurallara uyarak yerleştirilir; sığmayanlar nedeniyle birlikte aşağıda listelenir. Kilitli (🔒) derslere dokunulmaz.",
+        "Choose a teacher for each course. The missing hours are placed following every rule; what doesn't fit is listed below with the reason. Locked (🔒) lessons are never touched.",
     ));
     ui.add_space(6.0);
+    last_report(app, ui);
 
-    // the courses that still miss hours, with their missing minutes
-    let missing: Vec<(u32, String, u32, u32)> = app
+    // the courses with hours to place (in a rebuild also their unlocked
+    // lessons), with those minutes
+    let rebuild = app.planning.rebuild;
+    let todo: Vec<(u32, String, u32, u32)> = app
         .store
         .courses()
         .iter()
         .map(|c| {
+            let again = if rebuild { auto_scheduler::unlocked_minutes(&app.store, c.id()) } else { 0 };
             (
                 c.id(),
                 format!("{} - {}", c.code(), c.name()),
-                auto_scheduler::remaining_minutes(&app.store, c.id()),
+                auto_scheduler::remaining_minutes(&app.store, c.id()) + again,
                 c.department_id(),
             )
         })
         .filter(|(_, _, minutes, _)| *minutes > 0)
         .collect();
-    if missing.is_empty() {
+
+    options(&mut app.planning, ui);
+    ui.add_space(6.0);
+    if todo.is_empty() {
         ui.label(t("✔ Tüm derslerin haftalık saatleri programda.", "✔ Every course has all its weekly hours on the timetable."));
         return;
     }
 
     let teachers = widgets::teachers(&app.store);
     let state = &mut app.planning;
-    state.assignments.retain(|course, _| missing.iter().any(|m| m.0 == *course));
+    state.assignments.retain(|course, _| todo.iter().any(|m| m.0 == *course));
 
     if ui
         .button(t("Boş olanlara bölümünden öğretim elemanı ata", "Assign a teacher from the course's department to the empty ones"))
@@ -182,7 +207,7 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
         ))
         .clicked()
     {
-        for (course_id, _, _, department) in &missing {
+        for (course_id, _, _, department) in &todo {
             if state.assignments.get(course_id).copied().flatten().is_some() {
                 continue;
             }
@@ -199,14 +224,17 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
 
     egui::Grid::new("auto_courses").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-        for title in [t("Ders", "Course"), t("Eksik", "Missing"), t("Öğretim elemanı", "Teacher"), ""] {
+        let to_place = if rebuild { t("Yerleştirilecek", "To place") } else { t("Eksik", "Missing") };
+        for title in [t("Ders", "Course"), to_place, t("Öğretim elemanı", "Teacher"), ""] {
             ui.label(RichText::new(title).strong());
         }
         ui.end_row();
-        for (course_id, name, minutes, _) in &missing {
+        for (course_id, name, minutes, _) in &todo {
             ui.label(name);
             ui.label(widgets::hours_text(*minutes));
-            let choice = state.assignments.entry(*course_id).or_insert(None);
+            // a course already on the timetable keeps its teacher unless another is chosen
+            let current = app.store.lessons_of_course(*course_id).next().map(|e| e.teacher_id());
+            let choice = state.assignments.entry(*course_id).or_insert(current);
             widgets::id_combo(ui, &format!("auto_{course_id}"), choice, &teachers, Some(t("— atla —", "— skip —")));
             match *choice {
                 Some(teacher) if hierarchy::is_visiting(&app.store, teacher, *course_id) => {
@@ -226,6 +254,16 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     });
 
     ui.add_space(8.0);
+    let run = ui
+        .add_sized([220.0, 34.0], egui::Button::new(RichText::new(t("⚙  Programı oluştur", "⚙  Build timetable")).size(15.0)))
+        .clicked();
+    if run {
+        run_scheduler(app);
+    }
+}
+
+/// Days, hours and how the lessons are laid out
+fn options(state: &mut State, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Günler:", "Days:"));
         for (i, day) in Weekday::ALL.into_iter().enumerate() {
@@ -237,17 +275,51 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
         widgets::time_field(ui, &mut state.day_start);
         ui.label(t("Gün sonu", "Day ends"));
         widgets::time_field(ui, &mut state.day_end);
-        ui.label(t("En uzun ders (saat)", "Longest lesson (hours)"));
+    });
+    ui.checkbox(
+        &mut state.keep_together,
+        t(
+            "Bir dersin saatlerini tek günde arka arkaya yerleştir (ör. Pazartesi 09:00–13:00)",
+            "Keep a course's hours together, back to back on one day (e.g. Monday 09:00–13:00)",
+        ),
+    )
+    .on_hover_text(t(
+        "Bir gün içine sığmayan veya o şekilde yerleşemeyen ders, aşağıdaki uzunlukta parçalara bölünür.",
+        "A course that doesn't fit in one day, or can't be placed that way, is split into lessons of the length below.",
+    ));
+    ui.horizontal(|ui| {
+        let label = if state.keep_together {
+            t("Bölünmesi gerekirse en uzun ders (saat)", "Longest lesson when it has to be split (hours)")
+        } else {
+            t("En uzun ders (saat)", "Longest lesson (hours)")
+        };
+        ui.label(label);
         ui.add(DragValue::new(&mut state.max_block_hours).range(1..=4));
     });
-    ui.add_space(8.0);
-    let run = ui
-        .add_sized([220.0, 34.0], egui::Button::new(RichText::new(t("⚙  Programı oluştur", "⚙  Build timetable")).size(15.0)))
-        .clicked();
-    if !run {
-        return;
-    }
+    ui.checkbox(
+        &mut state.rebuild,
+        t(
+            "Yeniden kur: seçilen derslerin kilitsiz derslerini de kaldırıp yeniden yerleştir",
+            "Rebuild: also take the chosen courses' unlocked lessons off and place them again",
+        ),
+    )
+    .on_hover_text(t(
+        "Kilitli (🔒) dersler yerinde kalır. Yeniden kurma ancak her ders yeniden yer bulursa uygulanır; yoksa hiçbir şey değişmez.",
+        "Locked (🔒) lessons stay where they are. A rebuild is only kept when every lesson finds a place again; otherwise nothing changes.",
+    ));
+    ui.add_enabled_ui(!state.rebuild, |ui| {
+        ui.checkbox(
+            &mut state.all_or_nothing,
+            t(
+                "Yalnızca her ders yerleşirse uygula (yoksa hiçbir şeyi değiştirme)",
+                "Only keep the result when every lesson fits (otherwise change nothing)",
+            ),
+        );
+    });
+}
 
+fn run_scheduler(app: &mut App) {
+    let state = &app.planning;
     let requests: Vec<Request> = state
         .assignments
         .iter()
@@ -259,15 +331,13 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     }
     let options = (|| {
         Ok::<_, String>(Options {
-            days: Weekday::ALL
-                .into_iter()
-                .zip(state.days)
-                .filter(|(_, on)| *on)
-                .map(|(d, _)| d)
-                .collect(),
+            days: Weekday::ALL.into_iter().zip(state.days).filter(|(_, on)| *on).map(|(d, _)| d).collect(),
             day_start: widgets::parse_time(&state.day_start, t("Gün başı", "Day starts"))?,
             day_end: widgets::parse_time(&state.day_end, t("Gün sonu", "Day ends"))?,
             max_block_minutes: state.max_block_hours * 60,
+            keep_together: state.keep_together,
+            all_or_nothing: state.all_or_nothing,
+            replace_unlocked: state.rebuild,
             ..Options::default()
         })
     })();
@@ -279,20 +349,99 @@ pub fn auto_schedule(app: &mut App, ui: &mut Ui) {
     match auto_scheduler::auto_schedule(&mut app.store, &requests, &options) {
         Ok(outcome) => {
             let name = app.user().username().to_string();
-            app.store.log(
-                &name,
-                &format!("auto-scheduled {} lesson(s): entries {:?}", outcome.added.len(), outcome.added),
-            );
-            let (n, tries) = (outcome.added.len(), outcome.attempts);
-            app.ok(pick(
-                format!("{n} ders yerleştirildi ({tries} deneme). Ders programı sayfasında görebilirsiniz."),
-                format!("Placed {n} lesson(s) ({tries} attempts). See them on the timetable page."),
-            ));
-            app.page = Page::Timetable;
+            let missing: u32 = outcome.failed.iter().map(|f| f.minutes).sum();
+            let mut action = format!("auto-scheduled {} lesson(s): entries {:?}", outcome.added.len(), outcome.added);
+            if !outcome.removed.is_empty() {
+                action.push_str(&format!("; first took off unlocked entries {:?}", outcome.removed));
+            }
+            if missing > 0 {
+                action.push_str(&format!("; {} could not be placed", widgets::hours_text(missing)));
+            }
+            app.store.log(&name, &action);
+            let n = outcome.added.len();
+            if outcome.failed.is_empty() {
+                app.ok(pick(
+                    format!("{n} ders yerleştirildi. Ders programı sayfasında görebilirsiniz."),
+                    format!("Placed {n} lesson(s). See them on the timetable page."),
+                ));
+                if outcome.split.is_empty() {
+                    app.page = Page::Timetable;
+                }
+            } else {
+                let missing = widgets::hours_text(missing);
+                app.error(pick(
+                    format!("{n} ders yerleştirildi; {missing} yerleştirilemedi. Nedenleri aşağıda."),
+                    format!("Placed {n} lesson(s); {missing} could not be placed. The reasons are listed below."),
+                ));
+            }
+            app.planning.report = Some(Report {
+                placed: n,
+                removed: outcome.removed.len(),
+                failed: outcome.failed,
+                split: outcome.split,
+            });
         }
-        Err(problem) => app.error(pick(
-            format!("{problem} Hiçbir şey değiştirilmedi."),
-            format!("{problem} Nothing was changed."),
-        )),
+        Err(problem) => {
+            app.planning.report = None;
+            app.error(pick(format!("{problem} Hiçbir şey değiştirilmedi."), format!("{problem} Nothing was changed.")));
+        }
     }
+}
+
+/// What the last run could not do, and why
+fn last_report(app: &mut App, ui: &mut Ui) {
+    let Some(report) = &app.planning.report else {
+        return;
+    };
+    if report.failed.is_empty() && report.split.is_empty() {
+        return;
+    }
+    let store = &app.store;
+    let course = |id: u32| store.find_course(id).map_or("?".to_string(), |c| format!("{} - {}", c.code(), c.name()));
+    let mut close = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let replaced = if report.removed > 0 {
+                pick(format!(" ({} ders yeniden yerleşti)", report.removed), format!(" ({} placed again)", report.removed))
+            } else {
+                String::new()
+            };
+            ui.label(RichText::new(pick(
+                format!("Son çalıştırma: {} ders yerleştirildi{replaced}.", report.placed),
+                format!("Last run: {} lesson(s) placed{replaced}.", report.placed),
+            )).strong());
+            close = ui.small_button(t("Kapat", "Close")).clicked();
+        });
+        if !report.failed.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(210, 60, 60), t("Yerleştirilemeyenler:", "Could not be placed:"));
+            egui::Grid::new("auto_failed").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                for title in [t("Ders", "Course"), t("Öğretim elemanı", "Teacher"), t("Saat", "Hours"), t("Neden", "Reason")] {
+                    ui.label(RichText::new(title).strong());
+                }
+                ui.end_row();
+                for f in &report.failed {
+                    ui.label(course(f.course_id));
+                    ui.label(store.find_teacher(f.teacher_id).map_or("?", |t| t.full_name()));
+                    ui.label(widgets::hours_text(f.minutes));
+                    ui.label(&f.reason);
+                    ui.end_row();
+                }
+            });
+            ui.weak(t(
+                "Daha fazla gün veya daha uzun günler seçmeyi, başka bir öğretim elemanını ya da dersliği denemeyi düşünün.",
+                "Try more days or longer days, another teacher, or another classroom.",
+            ));
+        }
+        if !report.split.is_empty() {
+            let names: Vec<String> = report.split.iter().map(|id| course(*id)).collect();
+            ui.weak(pick(
+                format!("Tek blokta yerleşemediği için bölünen dersler: {}", names.join(", ")),
+                format!("Split because they couldn't stay in one block: {}", names.join(", ")),
+            ));
+        }
+    });
+    if close {
+        app.planning.report = None;
+    }
+    ui.add_space(6.0);
 }

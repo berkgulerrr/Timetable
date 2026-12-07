@@ -5,6 +5,12 @@
 // is dragged every slot shows whether the lesson may go there (green) or
 // not (red, with the reason next to the pointer), using the same checks as
 // adding a lesson. Lessons that clash are outlined in red.
+//
+// A lesson can be locked (🔒): it can't be dragged or deleted until it is
+// unlocked, and the automatic timetable works around it.
+//
+// The add-lesson form only offers the courses, teachers and classrooms that
+// can be used at the chosen day and time (service::choices).
 
 use std::collections::HashSet;
 
@@ -15,6 +21,7 @@ use crate::gui::app::App;
 use crate::gui::widgets::{self, Items, ListView, Tr};
 use crate::model::{ChangeRequest, Permission, ScheduleEntry, Time, Weekday};
 use crate::repository::DataStore;
+use crate::service::choices::{self, Slot};
 use crate::service::{hierarchy, schedule_service};
 use crate::service::workflow::{self, Outcome};
 
@@ -29,6 +36,8 @@ pub struct State {
     day: Weekday,
     start: String,
     end: String,
+    /// The add-lesson form leaves out choices that can't be used then
+    hide_unusable: bool,
 }
 
 impl Default for State {
@@ -43,6 +52,7 @@ impl Default for State {
             day: Weekday::Monday,
             start: "09:00".to_string(),
             end: "11:00".to_string(),
+            hide_unusable: true,
         }
     }
 }
@@ -118,6 +128,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             t("Ders programdan silindi.", "Lesson removed from the timetable."),
         ),
         Action::Move(request) => submit(app, request, t("Ders taşındı.", "Lesson moved.")),
+        Action::Lock(entry_id, locked) => {
+            let result = schedule_service::set_locked(&mut app.store, entry_id, locked);
+            let (done, action) = if locked {
+                (t("Ders kilitlendi: taşınamaz ve silinemez.", "Lesson locked: it can't be moved or deleted."), "locked")
+            } else {
+                (t("Dersin kilidi açıldı.", "Lesson unlocked."), "unlocked")
+            };
+            app.report_logged(result, done, &format!("{action} schedule entry [{entry_id}]"));
+        }
         Action::Refused(problem) => app.error(pick(
             format!("Ders oraya taşınamaz: {problem}"),
             format!("The lesson can't go there: {problem}"),
@@ -134,6 +153,8 @@ enum Action {
     Nothing,
     Remove(u32),
     Move(ChangeRequest),
+    /// Lock (true) or unlock a lesson
+    Lock(u32, bool),
     /// A lesson dropped where it may not go, with the reason
     Refused(String),
 }
@@ -170,18 +191,63 @@ fn filters(app: &mut App, ui: &mut Ui, faculties: &Items, departments: &Items, t
 fn add_form(app: &mut App, ui: &mut Ui, courses: &Items, teachers: &Items, classrooms: &Items) {
     let direct = app.can(Permission::ChangeScheduleDirectly);
     let mut submit_clicked = false;
+
+    // what can be used at the chosen day and time
+    let form = &app.timetable;
+    let store = &app.store;
+    let slot = match (widgets::parse_time(&form.start, ""), widgets::parse_time(&form.end, "")) {
+        (Ok(start), Ok(end)) => Slot::new(form.day, start, end),
+        _ => None,
+    };
+    let hide = form.hide_unusable;
+    let course_id = form.course;
+    let courses = usable(courses, form.course, hide, |id| choices::course_problem(store, id, slot));
+    let teachers = usable(teachers, form.teacher, hide, |id| choices::teacher_problem(store, id, slot));
+    let classrooms = usable(classrooms, form.classroom, hide, |id| choices::room_problem(store, id, course_id, slot));
+
     egui::CollapsingHeader::new(RichText::new(t("➕ Ders ekle", "➕ Add lesson")).strong())
         .default_open(true)
         .show(ui, |ui| {
             let form = &mut app.timetable;
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("Ders", "Course"));
-                widgets::id_combo(ui, "a_course", &mut form.course, courses, None);
+                widgets::id_combo(ui, "a_course", &mut form.course, &courses.items, None);
                 ui.label(t("Öğretim elemanı", "Teacher"));
-                widgets::id_combo(ui, "a_teacher", &mut form.teacher, teachers, None);
+                widgets::id_combo(ui, "a_teacher", &mut form.teacher, &teachers.items, None);
                 ui.label(t("Derslik", "Classroom"));
-                widgets::id_combo(ui, "a_room", &mut form.classroom, classrooms, None);
+                widgets::id_combo(ui, "a_room", &mut form.classroom, &classrooms.items, None);
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut form.hide_unusable,
+                    t("Bu gün ve saatte kullanılamayanları gizle", "Hide what can't be used at this day and time"),
+                )
+                .on_hover_text(t(
+                    "Tüm saatleri programda olan veya öğrencileri o saatte dolu dersler, o saatte dolu, uygun olmayan ya da haftalık sınırına ulaşmış öğretim elemanları ve o saatte dolu ya da derse uymayan (küçük, yanlış tür, projeksiyon/ekipman eksik) derslikler listede gösterilmez.",
+                    "Leaves out courses with all their hours placed or whose students are busy then; teachers who are busy, unavailable or at their weekly limit; and classrooms that are taken then or don't suit the course (too small, wrong type, missing projector or equipment).",
+                ));
+                let hidden = [courses.hidden, teachers.hidden, classrooms.hidden];
+                if hidden.iter().any(|n| *n > 0) {
+                    let [c, te, r] = hidden;
+                    ui.weak(pick(
+                        format!("Gizlenen: {c} ders, {te} öğretim elemanı, {r} derslik."),
+                        format!("Hidden: {c} course(s), {te} teacher(s), {r} classroom(s)."),
+                    ));
+                }
+                if slot.is_none() {
+                    ui.weak(t(
+                        "(Geçerli bir saat aralığı girilince o saatte dolu olanlar da gizlenir.)",
+                        "(Once a valid time is entered, what is busy then is hidden too.)",
+                    ));
+                }
+            });
+            // the chosen ones stay in their list even when they can't be used; say why
+            for problem in [&courses.chosen_problem, &teachers.chosen_problem, &classrooms.chosen_problem]
+                .into_iter()
+                .flatten()
+            {
+                ui.colored_label(Color32::from_rgb(210, 60, 60), format!("▲ {problem}"));
+            }
             ui.horizontal(|ui| {
                 ui.label(t("Gün", "Day"));
                 widgets::day_combo(ui, "a_day", &mut form.day);
@@ -213,6 +279,36 @@ fn add_form(app: &mut App, ui: &mut Ui, courses: &Items, teachers: &Items, class
             Err(problem) => app.error(problem),
         }
     }
+}
+
+/// A drop-down list without the choices that can't be used
+struct Usable {
+    items: Items,
+    /// How many were left out
+    hidden: usize,
+    /// Why the chosen one can't be used, if it can't
+    chosen_problem: Option<String>,
+}
+
+/// Leaves out (when `hide`) the items `problem` has a reason against; the
+/// chosen one always stays, so the form doesn't change under the user
+fn usable(items: &Items, chosen: Option<u32>, hide: bool, problem: impl Fn(u32) -> Option<String>) -> Usable {
+    let mut kept = Vec::with_capacity(items.len());
+    let mut hidden = 0;
+    let mut chosen_problem = None;
+    for (id, text) in items {
+        // with nothing to hide, only the chosen one needs its reason
+        let why = if hide || Some(*id) == chosen { problem(*id) } else { None };
+        if Some(*id) == chosen {
+            chosen_problem = why;
+            kept.push((*id, text.clone()));
+        } else if hide && why.is_some() {
+            hidden += 1;
+        } else {
+            kept.push((*id, text.clone()));
+        }
+    }
+    Usable { items: kept, hidden, chosen_problem }
 }
 
 /// A line under the form when the teacher comes from another faculty or
@@ -358,16 +454,17 @@ fn week_view(
                         here.sort_by_key(|e| (e.start_time(), e.id()));
                         let mut clicked = Action::Nothing;
                         for e in here {
-                            if lesson_card(ui, store, e, may_change, clashing.contains(&e.id())) {
-                                clicked = Action::Remove(e.id());
+                            let card = lesson_card(ui, store, e, may_change, clashing.contains(&e.id()));
+                            if !matches!(card, Action::Nothing) {
+                                clicked = card;
                             }
                         }
                         clicked
                     })
                     .inner
                 });
-                if let Action::Remove(id) = zone.inner {
-                    action = Action::Remove(id);
+                if !matches!(zone.inner, Action::Nothing) {
+                    action = zone.inner;
                 }
                 if let (Some(verdict), Some((e, start, end))) = (&verdict, target)
                     && zone.response.contains_pointer()
@@ -415,16 +512,16 @@ fn week_view(
     action
 }
 
-/// Returns true when its "Sil" button was clicked. The text part is what is
-/// dragged, so the button stays a plain button.
-fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bool, clashes: bool) -> bool {
+/// What its buttons ask for. The text part is what is dragged, so the
+/// buttons stay plain buttons; a locked lesson can't be dragged.
+fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bool, clashes: bool) -> Action {
     let color = widgets::color_for(e.course_id());
     let stroke = if clashes {
         Stroke::new(3.0, Color32::from_rgb(210, 60, 60))
     } else {
         Stroke::new(2.0, color)
     };
-    let mut clicked = false;
+    let mut clicked = Action::Nothing;
     egui::Frame::group(ui.style()).stroke(stroke).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -437,14 +534,15 @@ fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bo
             }
             if may_change {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    clicked = ui
-                        .small_button(t("Sil", "Delete"))
-                        .on_hover_text(t("Bu dersi programdan sil", "Remove this lesson from the timetable"))
-                        .clicked();
+                    if let Some(action) = lesson_buttons(ui, e) {
+                        clicked = action;
+                    }
                 });
+            } else if e.is_locked() {
+                ui.label("🔒").on_hover_text(t("Kilitli ders", "Locked lesson"));
             }
         });
-        if may_change {
+        if may_change && !e.is_locked() {
             ui.dnd_drag_source(egui::Id::unique(("lesson", e.id())), Dragged(e.id()), |ui| card_text(ui, store, e, color))
                 .response
                 .on_hover_cursor(egui::CursorIcon::Grab)
@@ -454,6 +552,34 @@ fn lesson_card(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, may_change: bo
         }
     });
     clicked
+}
+
+/// "Delete" and the lock button of a lesson, right to left. A locked lesson
+/// can't be deleted until it is unlocked.
+fn lesson_buttons(ui: &mut Ui, e: &ScheduleEntry) -> Option<Action> {
+    let locked = e.is_locked();
+    let delete = ui
+        .add_enabled(!locked, egui::Button::new(t("Sil", "Delete")).small())
+        .on_hover_text(t("Bu dersi programdan sil", "Remove this lesson from the timetable"))
+        .on_disabled_hover_text(t("Kilitli ders silinemez; önce kilidi açın.", "A locked lesson can't be deleted; unlock it first."));
+    let lock = if locked {
+        ui.small_button("🔒").on_hover_text(t(
+            "Kilitli: taşınamaz, silinemez ve otomatik program ona dokunmaz. Kilidi açmak için tıklayın.",
+            "Locked: it can't be moved or deleted, and the automatic timetable leaves it alone. Click to unlock.",
+        ))
+    } else {
+        ui.small_button("🔓").on_hover_text(t(
+            "Kilitle: ders yerinde kalır, taşınamaz ve silinemez; otomatik program onun etrafında çalışır.",
+            "Lock: the lesson stays where it is, can't be moved or deleted, and the automatic timetable works around it.",
+        ))
+    };
+    if delete.clicked() {
+        Some(Action::Remove(e.id()))
+    } else if lock.clicked() {
+        Some(Action::Lock(e.id(), !locked))
+    } else {
+        None
+    }
 }
 
 fn card_text(ui: &mut Ui, store: &DataStore, e: &ScheduleEntry, color: Color32) {
@@ -481,7 +607,7 @@ fn list_view(
     sorted.sort_by_key(|e| (e.day(), e.start_time(), e.id()));
     let shown = view.pager(ui, sorted.len(), sorted.len());
     let entries = &sorted[shown];
-    let mut remove = None;
+    let mut action = Action::Nothing;
     egui::Grid::new("lesson_list").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
         for title in [
             "#",
@@ -513,11 +639,17 @@ fn list_view(
                 store.find_department(e.department_id()).map_or("?", |d| d.code()),
                 e.class_year()
             ));
-            if may_change && ui.small_button(t("Sil", "Delete")).clicked() {
-                remove = Some(e.id());
+            if may_change {
+                ui.horizontal(|ui| {
+                    if let Some(clicked) = lesson_buttons(ui, e) {
+                        action = clicked;
+                    }
+                });
+            } else if e.is_locked() {
+                ui.label("🔒");
             }
             ui.end_row();
         }
     });
-    remove.map_or(Action::Nothing, Action::Remove)
+    action
 }

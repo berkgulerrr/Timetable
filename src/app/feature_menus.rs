@@ -144,6 +144,10 @@ pub fn auto_schedule(store: &mut DataStore, user: &User) {
                 .filter_map(|id| store.find_schedule_entry(*id))
                 .collect();
             print_schedule(store, &added);
+            for f in &outcome.failed {
+                let code = store.find_course(f.course_id).map_or("?", |c| c.code());
+                println!("Not placed: {} of {code}: {}", auto_scheduler::hours(f.minutes), f.reason);
+            }
         }
         Err(problem) => println!("Error: {problem} Nothing was changed."),
     }

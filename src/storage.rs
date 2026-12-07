@@ -277,6 +277,8 @@ pub(crate) const TABLES: [Table; 11] = [
             "day",
             "start_time",
             "end_time",
+            // added later: older saves have no locked lessons
+            "locked",
         ],
         rows: |s| {
             s.schedule()
@@ -290,6 +292,7 @@ pub(crate) const TABLES: [Table; 11] = [
                         e.day().name().to_string(),
                         e.start_time().to_string(),
                         e.end_time().to_string(),
+                        e.is_locked().to_string(),
                     ]
                 })
                 .collect()
@@ -436,7 +439,9 @@ fn load_entry(store: &mut DataStore, row: &[String]) -> Result<(), String> {
         time(&row[5])?,
         time(&row[6])?,
     )?
-    .for_program(course.program_id());
+    .for_program(course.program_id())
+    // empty in a save from before lessons could be locked
+    .with_locked(!row[7].trim().is_empty() && flag(&row[7], "locked")?);
     store.add_schedule_entry(entry);
     Ok(())
 }
@@ -449,10 +454,11 @@ pub(crate) trait RowSource {
 
 /// Columns added after the first version, each at the end of its table. A
 /// file saved before has the table without them; they load as empty.
-const ADDED_LATER: [(&str, &str); 3] = [
+const ADDED_LATER: [(&str, &str); 4] = [
     ("users", "password_hash"),
     ("departments", "faculty_id"),
     ("courses", "program_id"),
+    ("schedule", "locked"),
 ];
 
 /// Whole tables added after the first version. A save from before has none
