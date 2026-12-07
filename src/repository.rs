@@ -506,6 +506,17 @@ impl DataStore {
         true
     }
 
+    /// Locks or unlocks a lesson in place; false when the id is unknown.
+    /// Nothing the index looks at changes.
+    pub fn set_schedule_entry_locked(&mut self, entry_id: u32, locked: bool) -> bool {
+        let Some(position) = self.index.schedule.ids.position(entry_id) else {
+            return false;
+        };
+        let entry = self.schedule[position].clone().with_locked(locked);
+        self.schedule[position] = entry;
+        true
+    }
+
     pub fn find_schedule_entry(&self, entry_id: u32) -> Option<&ScheduleEntry> {
         self.index.schedule.ids.position(entry_id).map(|i| &self.schedule[i])
     }

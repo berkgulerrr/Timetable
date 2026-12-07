@@ -14,6 +14,17 @@ fn req(course_id: u32, teacher_id: u32) -> Request {
     }
 }
 
+/// The hours of a course spread over the week in lessons of at most 2 hours,
+/// as before back-to-back lessons became the default
+fn spread() -> Options {
+    Options { keep_together: false, ..Options::default() }
+}
+
+/// Nothing is kept unless everything fits
+fn whole() -> Options {
+    Options { all_or_nothing: true, ..Options::default() }
+}
+
 #[test]
 fn fills_every_missing_hour_without_conflicts() {
     let mut store = sample_store();
@@ -21,7 +32,7 @@ fn fills_every_missing_hour_without_conflicts() {
     let outcome = auto_schedule(
         &mut store,
         &[req(1, 1), req(2, 2), req(3, 1)],
-        &Options::default(),
+        &spread(),
     )
     .unwrap();
 
@@ -50,7 +61,7 @@ fn respects_unavailable_and_prefers_preferred_hours() {
     let wish = Availability::new(5, 2, AvailabilityKind::Preferred, Weekday::Wednesday, at(13), at(15)).unwrap();
     store.add_availability(wish).unwrap();
 
-    auto_schedule(&mut store, &[req(1, 1), req(3, 2)], &Options::default()).unwrap();
+    auto_schedule(&mut store, &[req(1, 1), req(3, 2)], &spread()).unwrap();
 
     assert!(
         store
@@ -112,6 +123,7 @@ fn impossible_requests_change_nothing() {
         days: vec![Weekday::Monday],
         day_start: at(9),
         day_end: at(12),
+        all_or_nothing: true,
         ..Options::default()
     };
     let problem = auto_schedule(&mut store, &[req(1, 1)], &tiny).unwrap_err();
@@ -123,12 +135,12 @@ fn impossible_requests_change_nothing() {
 
     // 18 hours fit teacher 1's 20 hour limit; a fourth 6 hour course does not
     store.add_course(Course::new(5, "YZM205", "Ek", 1, 4, 20, 6, RoomType::Classroom, false).unwrap()).unwrap();
-    let problem = auto_schedule(&mut store, &[req(1, 1), req(2, 1), req(3, 1), req(5, 1)], &Options::default())
+    let problem = auto_schedule(&mut store, &[req(1, 1), req(2, 1), req(3, 1), req(5, 1)], &whole())
         .unwrap_err();
     assert!(problem.starts_with("Weekly hour limit"), "got: {problem}");
 
     // course 4 needs a computer lab for 50, the only lab holds 40
-    let problem = auto_schedule(&mut store, &[req(4, 2)], &Options::default()).unwrap_err();
+    let problem = auto_schedule(&mut store, &[req(4, 2)], &whole()).unwrap_err();
     assert!(problem.starts_with("No classroom fits"), "got: {problem}");
 
     assert!(auto_schedule(&mut store, &[req(99, 1)], &Options::default()).is_err(), "unknown course");
@@ -149,4 +161,124 @@ fn only_the_missing_hours_are_added() {
 
     let outcome = auto_schedule(&mut store, &[req(1, 1)], &Options::default()).unwrap();
     assert!(outcome.added.is_empty(), "a complete course needs nothing");
+}
+
+// ------------------------------------------------- back-to-back (the default)
+
+fn lessons_of(store: &timetable::repository::DataStore, course_id: u32) -> Vec<(Weekday, u16, u16)> {
+    let mut found: Vec<_> = store
+        .schedule()
+        .iter()
+        .filter(|e| e.course_id() == course_id)
+        .map(|e| (e.day(), e.start_time().hour(), e.end_time().hour()))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_course_is_kept_in_one_block_on_one_day() {
+    let mut store = sample_store();
+    let outcome = auto_schedule(&mut store, &[req(1, 1), req(2, 2), req(3, 1)], &Options::default()).unwrap();
+    assert_eq!(outcome.added.len(), 3, "one 6 hour lesson per course");
+    assert!(outcome.failed.is_empty() && outcome.split.is_empty(), "{outcome:?}");
+    for course_id in [1, 2, 3] {
+        let lessons = lessons_of(&store, course_id);
+        assert_eq!(lessons.len(), 1, "course {course_id}: {lessons:?}");
+        assert_eq!(lessons[0].2 - lessons[0].1, 6);
+    }
+    assert!(find_conflicts(&store).is_empty());
+}
+
+#[test]
+fn the_missing_hours_go_right_after_the_course_s_own_lesson() {
+    let mut store = sample_store();
+    timetable::service::schedule_service::add_entry(&mut store, 1, 1, 1, Weekday::Wednesday, at(9), at(11)).unwrap();
+    auto_schedule(&mut store, &[req(1, 1)], &Options::default()).unwrap();
+    assert_eq!(
+        lessons_of(&store, 1),
+        [(Weekday::Wednesday, 9, 11), (Weekday::Wednesday, 11, 15)],
+        "Wednesday 09:00-15:00 in one go"
+    );
+}
+
+#[test]
+fn a_course_that_can_t_stay_together_is_split() {
+    let mut store = sample_store();
+    // teacher 1 has lunch 12-13 every day, so no 6 hour stretch is free
+    for (id, day) in Weekday::ALL[..5].iter().enumerate() {
+        let lunch = Availability::new(id as u32 + 1, 1, AvailabilityKind::Unavailable, *day, at(12), at(13)).unwrap();
+        store.add_availability(lunch).unwrap();
+    }
+    let outcome = auto_schedule(&mut store, &[req(1, 1)], &Options::default()).unwrap();
+    assert!(outcome.failed.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.split, [1], "the course is reported as split");
+    assert!(lessons_of(&store, 1).len() > 1);
+    assert_eq!(remaining_minutes(&store, 1), 0);
+    assert!(find_conflicts(&store).is_empty());
+}
+
+// ---------------------------------------------------------- partial results
+
+#[test]
+fn what_fits_is_placed_and_the_rest_is_reported_with_the_reason() {
+    let mut store = sample_store();
+    // 24 hours for teacher 1, whose limit is 20
+    store.add_course(Course::new(5, "YZM205", "Ek", 1, 4, 20, 6, RoomType::Classroom, false).unwrap()).unwrap();
+    // course 4 needs a computer lab for 50, the only lab holds 40
+    let requests = [req(1, 1), req(2, 1), req(3, 1), req(5, 1), req(4, 2)];
+    let outcome = auto_schedule(&mut store, &requests, &Options::default()).unwrap();
+
+    let teacher_1: u32 = store.schedule().iter().filter(|e| e.teacher_id() == 1).map(|e| e.length_in_minutes()).sum();
+    assert_eq!(teacher_1, 20 * 60, "teacher 1 is filled up to the limit");
+    let over: u32 = outcome.failed.iter().filter(|f| f.teacher_id == 1).map(|f| f.minutes).sum();
+    assert_eq!(over, 4 * 60, "the 4 hours over the limit are reported");
+    assert!(outcome.failed.iter().filter(|f| f.teacher_id == 1).all(|f| f.reason.contains("weekly limit")), "{outcome:?}");
+    let lab = outcome.failed.iter().find(|f| f.course_id == 4).expect("course 4 is reported");
+    assert!(lab.reason.starts_with("No classroom fits"), "{}", lab.reason);
+    assert_eq!(lab.minutes, 6 * 60);
+    assert!(find_conflicts(&store).is_empty());
+}
+
+#[test]
+fn a_full_day_is_reported_as_no_common_free_time() {
+    let mut store = sample_store();
+    let one_day = Options { days: vec![Weekday::Monday], ..Options::default() };
+    // courses 1 and 2 have the same students: 12 hours in an 8 hour day
+    let outcome = auto_schedule(&mut store, &[req(1, 1), req(2, 2)], &one_day).unwrap();
+    let missing: u32 = outcome.failed.iter().map(|f| f.minutes).sum();
+    let placed: u32 = store.schedule().iter().map(|e| e.length_in_minutes()).sum();
+    assert_eq!(placed + missing, 12 * 60, "{outcome:?}");
+    assert!(placed >= 8 * 60 - 60, "the day is (nearly) filled: {placed}");
+    assert!(outcome.failed.iter().all(|f| f.reason.contains("no common free")), "{outcome:?}");
+    assert!(find_conflicts(&store).is_empty());
+}
+
+// ------------------------------------------------------------ locked lessons
+
+#[test]
+fn a_rebuild_places_unlocked_lessons_again_around_the_locked_ones() {
+    use timetable::service::schedule_service::{add_entry, set_locked};
+    let mut store = sample_store();
+    add_entry(&mut store, 1, 1, 1, Weekday::Tuesday, at(9), at(11)).unwrap(); // id 1, locked below
+    add_entry(&mut store, 1, 1, 1, Weekday::Friday, at(15), at(17)).unwrap(); // id 2
+    set_locked(&mut store, 1, true).unwrap();
+
+    let rebuild = Options { replace_unlocked: true, ..Options::default() };
+    let outcome = auto_schedule(&mut store, &[req(1, 1)], &rebuild).unwrap();
+    assert_eq!(outcome.removed, [2]);
+    let locked = store.find_schedule_entry(1).unwrap();
+    assert!(locked.is_locked());
+    assert_eq!((locked.day(), locked.start_time()), (Weekday::Tuesday, at(9)), "the locked lesson stayed");
+    assert_eq!(
+        lessons_of(&store, 1),
+        [(Weekday::Tuesday, 9, 11), (Weekday::Tuesday, 11, 15)],
+        "the other 4 hours were placed again, back to back with the locked lesson"
+    );
+
+    // a rebuild that can't place everything changes nothing
+    let before = store.schedule().to_vec();
+    let tiny = Options { days: vec![Weekday::Monday], day_end: at(10), ..rebuild };
+    assert!(auto_schedule(&mut store, &[req(1, 1)], &tiny).is_err());
+    assert_eq!(store.schedule(), &before[..]);
 }

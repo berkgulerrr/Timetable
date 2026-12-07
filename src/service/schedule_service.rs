@@ -119,6 +119,7 @@ pub fn check_move(
     let entry = store
         .find_schedule_entry(entry_id)
         .ok_or_else(|| format!("Schedule entry with the id [{entry_id}] was not found."))?;
+    refuse_locked(entry)?;
     let lesson = Lesson {
         course_id: entry.course_id(),
         teacher_id: entry.teacher_id(),
@@ -144,6 +145,7 @@ pub fn move_entry(
     let entry = store
         .find_schedule_entry(entry_id)
         .ok_or_else(|| format!("Schedule entry with the id [{entry_id}] was not found."))?;
+    refuse_locked(entry)?;
     let lesson = Lesson {
         course_id: entry.course_id(),
         teacher_id: entry.teacher_id(),
@@ -158,8 +160,11 @@ pub fn move_entry(
     Ok(())
 }
 
-/// Removes one lesson from the timetable
+/// Removes one lesson from the timetable; a locked one must be unlocked first
 pub fn remove_entry(store: &mut DataStore, entry_id: u32) -> Result<(), String> {
+    if let Some(entry) = store.find_schedule_entry(entry_id) {
+        refuse_locked(entry)?;
+    }
     if store.remove_schedule_entry(entry_id) {
         Ok(())
     } else {
@@ -167,6 +172,23 @@ pub fn remove_entry(store: &mut DataStore, entry_id: u32) -> Result<(), String> 
             "Schedule entry with the id [{entry_id}] was not found."
         ))
     }
+}
+
+/// Locks a lesson so it stays where it is (it can't be moved or deleted and
+/// the automatic timetable works around it), or unlocks it
+pub fn set_locked(store: &mut DataStore, entry_id: u32, locked: bool) -> Result<(), String> {
+    if store.set_schedule_entry_locked(entry_id, locked) {
+        Ok(())
+    } else {
+        Err(format!("Schedule entry with the id [{entry_id}] was not found."))
+    }
+}
+
+fn refuse_locked(entry: &ScheduleEntry) -> Result<(), String> {
+    if entry.is_locked() {
+        return Err(format!("Lesson [{}] is locked; unlock it first.", entry.id()));
+    }
+    Ok(())
 }
 
 /// The whole timetable sorted by day, then start time, then id.

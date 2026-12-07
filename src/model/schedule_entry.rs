@@ -18,6 +18,9 @@ pub struct ScheduleEntry {
     day: Weekday,
     start_time: Time,
     end_time: Time,
+    /// A locked lesson stays where it is: it can't be moved or deleted until
+    /// it is unlocked, and the automatic timetable works around it
+    locked: bool,
 }
 
 impl ScheduleEntry {
@@ -61,6 +64,7 @@ impl ScheduleEntry {
             day,
             start_time,
             end_time,
+            locked: false,
         })
     }
 
@@ -68,6 +72,16 @@ impl ScheduleEntry {
     pub fn for_program(mut self, program_id: Option<u32>) -> ScheduleEntry {
         self.program_id = program_id.filter(|id| *id > 0);
         self
+    }
+
+    /// Sets whether the lesson is locked, builder style
+    pub fn with_locked(mut self, locked: bool) -> ScheduleEntry {
+        self.locked = locked;
+        self
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked
     }
 
     pub fn program_id(&self) -> Option<u32> {

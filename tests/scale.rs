@@ -20,6 +20,7 @@ use timetable::repository::DataStore;
 use timetable::service::auto_scheduler::{self, Options, Request};
 use timetable::service::room_usage::{self, Window};
 use timetable::service::schedule_service::{add_entry, check_move, find_conflicts, remove_entry};
+use timetable::service::choices::{self, Slot};
 use timetable::service::dashboard;
 
 const DAYS: [Weekday; 5] = [
@@ -171,6 +172,17 @@ fn build_and_check(groups: usize) {
     // a full week: each lesson can only go back to its own place
     assert!(moves > 0);
 
+    // the add-lesson form checks every course, teacher and room each time
+    // the window is drawn
+    clock.time("add-lesson form: every choice checked", 50, || {
+        let slot = Slot::new(Weekday::Wednesday, at(13), at(15));
+        let courses = store.courses().iter().filter(|c| choices::course_problem(&store, c.id(), slot).is_none()).count();
+        let teachers = store.teachers().iter().filter(|t| choices::teacher_problem(&store, t.id(), slot).is_none()).count();
+        let rooms = store.classrooms().iter().filter(|r| choices::room_problem(&store, r.id(), Some(1), slot).is_none()).count();
+        // every course is complete and every room is taken then
+        assert_eq!((courses, rooms), (0, 0));
+        teachers
+    });
     clock.time("dashboard", 150, || dashboard::dashboard(&store));
     clock.time("room usage", 50, || room_usage::room_usage(&store, &Window::default()));
     clock.time("timetable of every teacher, one HTML booklet", 600, || {
@@ -210,7 +222,8 @@ fn build_and_check(groups: usize) {
     let outcome = clock.time("automatic timetable for a new department", 300, || {
         auto_scheduler::auto_schedule(&mut store, &requests, &Options::default()).unwrap()
     });
-    assert_eq!(outcome.added.len(), 5); // 2h+1h, 2h+1h, 2h
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    assert_eq!(outcome.added.len(), 3); // each course in one back-to-back block
     assert!(find_conflicts(&store).is_empty());
     clock.finish();
 }

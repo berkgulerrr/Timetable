@@ -30,12 +30,13 @@ use crate::repository::DataStore;
 ///      windows sharing one file notice each other's changes (shared.rs)
 ///   5: a pending change may also be 'MOVE' (a lesson dragged to another
 ///      time in the week grid)
-const SCHEMA_VERSION: i64 = 5;
+///   6: schedule.locked added (a locked lesson stays where it is)
+const SCHEMA_VERSION: i64 = 6;
 
 /// What turns a file of an older version into the current one, by version.
 /// They run after SCHEMA, which has already created any table that was
 /// missing (so a new column may refer to a new table).
-const UPGRADES: [(i64, &str); 3] = [
+const UPGRADES: [(i64, &str); 4] = [
     (
         1,
         "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';",
@@ -64,6 +65,10 @@ const UPGRADES: [(i64, &str); 3] = [
              day, start_time, end_time, entry_id FROM pending;
          DROP TABLE pending;
          ALTER TABLE pending_v5 RENAME TO pending;",
+    ),
+    (
+        5,
+        "ALTER TABLE schedule ADD COLUMN locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1));",
     ),
 ];
 
@@ -139,7 +144,8 @@ CREATE TABLE IF NOT EXISTS schedule (
     classroom_id INTEGER NOT NULL REFERENCES classrooms (id),
     day          TEXT NOT NULL,
     start_time   TEXT NOT NULL,
-    end_time     TEXT NOT NULL
+    end_time     TEXT NOT NULL,
+    locked       INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS schedule_by_teacher   ON schedule (teacher_id, day);
 CREATE INDEX IF NOT EXISTS schedule_by_classroom ON schedule (classroom_id, day);
@@ -183,7 +189,7 @@ enum Kind {
 
 fn kind_of(column: &str) -> Kind {
     match column {
-        "has_projector" | "projector_required" => Kind::Boolean,
+        "has_projector" | "projector_required" | "locked" => Kind::Boolean,
         "id" | "floor" | "capacity" | "class_year" | "student_count" | "weekly_hours"
         | "max_weekly_hours" | "seq" | "timestamp" => Kind::Integer,
         c if c.ends_with("_id") => Kind::Integer,
@@ -305,12 +311,31 @@ fn prepare(tx: &Transaction, version: i64, path: &Path) -> Result<(), String> {
     let err = db_error(path);
     tx.execute_batch(SCHEMA).map_err(&err)?;
     for (from, sql) in UPGRADES {
-        if version != 0 && version <= from {
+        if version != 0 && version <= from && !adds_existing_column(tx, sql).map_err(&err)? {
             tx.execute_batch(sql).map_err(&err)?;
         }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(&err)
+}
+
+/// True for an upgrade that only adds one column which the table already has
+/// (a file whose version number was set back by hand or by another tool);
+/// running it would fail with "duplicate column name".
+fn adds_existing_column(db: &Connection, sql: &str) -> rusqlite::Result<bool> {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    let ["ALTER", "TABLE", table, "ADD", "COLUMN", column, ..] = words.as_slice() else {
+        return Ok(false);
+    };
+    if sql.matches(';').count() > 1 {
+        return Ok(false);
+    }
+    let found: i64 = db.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [*table, *column],
+        |row| row.get(0),
+    )?;
+    Ok(found > 0)
 }
 
 /// The number every save raises; 0 for a file from before version 4

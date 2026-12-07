@@ -120,7 +120,7 @@ fn a_version_4_database_takes_a_queued_move_after_the_upgrade() {
     store.add_pending("editor", ChangeRequest::RemoveEntry { entry_id: 1 }).unwrap();
     save(&store, &path).unwrap();
     // turn it back into a version 4 file: the old pending table, which
-    // allowed only ADD and REMOVE
+    // allowed only ADD and REMOVE, and no locked column (version 6)
     Connection::open(&path)
         .unwrap()
         .execute_batch(
@@ -132,6 +132,7 @@ fn a_version_4_database_takes_a_queued_move_after_the_upgrade() {
              INSERT INTO pending_old SELECT * FROM pending;
              DROP TABLE pending;
              ALTER TABLE pending_old RENAME TO pending;
+             ALTER TABLE schedule DROP COLUMN locked;
              PRAGMA user_version = 4;",
         )
         .unwrap();
@@ -147,7 +148,7 @@ fn a_version_4_database_takes_a_queued_move_after_the_upgrade() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     let _ = std::fs::remove_file(&path);
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(again.pending().len(), 2);
     assert_eq!(again.pending()[1].request(), &request);
 }

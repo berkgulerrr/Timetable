@@ -15,7 +15,13 @@ by itself.
 - **Weekly timetable** with filters by department, teacher, classroom and day,
   as a week grid or a list, and a live conflict report. Lessons can be
   dragged to another day and hour; while one is dragged, every slot shows
-  whether it may go there.
+  whether it may go there. A lesson can be **locked** so it stays where it
+  is: it can't be moved or deleted until unlocked, and the automatic
+  timetable works around it.
+- **Adding a lesson** only offers what can be used at the chosen day and
+  time: courses with hours left whose students are free, teachers who are
+  free, available and under their weekly limit, and free classrooms that
+  suit the course (seats, type, projector, equipment).
 - **Dashboard:** conflicts and course progress per faculty, the courses still
   missing hours, teacher load and room use at a glance.
 - **Built for thousands of records:** every list has a search box and pages,
@@ -28,9 +34,13 @@ by itself.
 - **Teacher availability:** each teacher has hours when they are unavailable
   (no lesson can go there) and hours they prefer.
 - **Automatic timetable:** a backtracking scheduler places every missing hour.
-  It tries the hardest lessons first and prefers each teacher's preferred
-  hours and lessons spread over the week. If it can't place everything, it
-  changes nothing.
+  By default a course's hours stay together, back to back on one day
+  (Monday 09:00–13:00 instead of four separate hours); a course that can't
+  be placed that way is split into shorter lessons. It tries the hardest
+  lessons first and prefers each teacher's preferred hours. Whatever fits is
+  placed, and the rest is listed with the reason (or, if you choose, nothing
+  changes unless everything fits). A rebuild takes the unlocked lessons off
+  and places them again around the locked ones.
 - **Users and roles:** an *administrator* can do everything. An *editor*
   manages records and requests timetable changes, which wait for an
   administrator's approval. A *viewer* can only look. Every change is
@@ -77,11 +87,11 @@ The menu on the left has these pages:
 
 | Page | What it does |
 |---|---|
-| Timetable | Week grid or list, filters, add, move (drag) or delete lessons, conflict report |
+| Timetable | Week grid or list, filters, add, move (drag), lock or delete lessons, conflict report |
 | Dashboard | Per faculty: courses fully, partly or not placed and conflicts; missing hours, teacher load, room use |
 | Records | Faculties, departments, programs, teachers, courses and classrooms (with equipment), with search and pages |
 | Availability | Each teacher's unavailable and preferred hours |
-| Automatic timetable | Pick a teacher per course (or assign them in one click) and build the timetable |
+| Automatic timetable | Pick a teacher per course (or assign them in one click) and build the timetable; see what couldn't be placed and why |
 | Pending approvals | Editors' timetable changes waiting for an administrator |
 | Change history | Who changed what, and when |
 | Users | Add and delete users, reset passwords |
