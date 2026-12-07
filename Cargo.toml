@@ -1,6 +1,6 @@
 [package]
 name = "timetable"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 # `cargo run` starts the console menu; `cargo run --bin timetable-gui` the window
 default-run = "timetable"
